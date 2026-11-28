@@ -92,7 +92,7 @@ impl Route {
 /// The route drawn again through the finer cells the device holds now, or None when no run got finer.
 pub fn refine_route(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>>, dem: Arc<dyn CellStore>, route: &Route, cache: Option<Arc<RouteCache>>) -> Option<Route> {
     let again = route.again.as_ref()?;
-    let mut fine = Cells { store: store.clone(), bundles: bundles.clone(), got: HashMap::new(), pending: HashMap::new(), cache: cache.clone(), local: true };
+    let mut fine = Cells { store: store.clone(), bundles: bundles.clone(), got: HashMap::new(), pending: HashMap::new(), fetches: 0, fetch_ns: 0, spawned: 0, read_ns: 0, decode_ns: 0, stop: None, cache: cache.clone(), local: true };
     let mut runs = again.runs.clone();
     let mut finer = false;
     for run in &mut runs {
@@ -103,7 +103,7 @@ pub fn refine_route(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore
     if !finer {
         return None;
     }
-    let mut cells = Cells { store, bundles, got: HashMap::new(), pending: HashMap::new(), cache, local: true };
+    let mut cells = Cells { store, bundles, got: HashMap::new(), pending: HashMap::new(), fetches: 0, fetch_ns: 0, spawned: 0, read_ns: 0, decode_ns: 0, stop: None, cache, local: true };
     finish_runs(&mut cells, &dem, again.travel, again.from, again.to, again.a, again.b, again.seconds, runs).ok()
 }
 
@@ -214,6 +214,19 @@ pub static CROSSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// Crossings jumped at every depth, not only the coarsest: for the test that a jump finds the walk's route, on a town too small for the coarsest depth.
 static CROSS_EVERY_DEPTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// `f` over `items`, on a thread each when `threads` and there are several (fetches over the network, which wait), else one after another here (2026-11-28: on ferros a route spent minutes, its reads from the device each starting threads of their own); how many threads it started.
+fn each<T: Sync, R: Send>(items: &[T], threads: bool, f: impl Fn(&T) -> R + Sync) -> (Vec<R>, u32) {
+    if !threads || items.len() <= 1 {
+        return (items.iter().map(&f).collect(), 0);
+    }
+    let f = &f;
+    let out = std::thread::scope(|s| {
+        let hs: Vec<_> = items.iter().map(|x| s.spawn(move || f(x))).collect();
+        hs.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    (out, items.len() as u32)
+}
+
 /// Cells' routing as the search reads it, each read once from the store, through the shared cache.
 struct Cells {
     store: Arc<dyn CellStore>,
@@ -225,6 +238,15 @@ struct Cells {
     cache: Option<Arc<RouteCache>>,
     /// Only what the device holds, never the network: the line's refinement reads the fine cells there are, as the map draws what it has.
     local: bool,
+    /// What its reads cost, for the route's line on the console: the rounds of reading, their time, and the threads they started.
+    fetches: u32,
+    fetch_ns: u64,
+    spawned: u32,
+    /// Within them, the time in reads and in decoding, summed over the threads (more than the rounds' own when threads ran at once).
+    read_ns: u64,
+    decode_ns: u64,
+    /// Set when the route is no longer wanted: nothing more is read (the search, finding no cells, ends at its next look at it).
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Cells {
@@ -233,12 +255,18 @@ impl Cells {
             return c.clone();
         }
         if let Some(b) = self.pending.remove(&key) {
-            self.keep(key, b.decode());
+            let t = std::time::Instant::now();
+            let r = b.decode();
+            self.decode_ns += t.elapsed().as_nanos() as u64;
+            self.keep(key, r);
             return self.got.get(&key).cloned().flatten();
         }
         if let Some(shared) = self.cache.as_ref().and_then(|c| c.0.lock().ok().and_then(|m| m.get(&key).cloned())) {
             self.got.insert(key, shared.clone());
             return shared;
+        }
+        if self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)) {
+            return None;
         }
         // A cell the search lacks: its neighbours at its depth are fetched beside it, at once, since the search goes on into them (Nick 2026-11-21: navigation "abhorrently slow"; a phone with nothing kept fetched a 15 km route's 229 cells one after another, 36 of its 51 seconds).
         if self.local {
@@ -270,11 +298,19 @@ impl Cells {
         self.fetch(&want);
     }
 
-    /// `want` read on threads of their own and decoded into the search's cells (from the device alone when `local`): the cells at [`BUNDLED_FROM`] or finer from their bundles, a bundle answering for all four of its cells (one without routing has no section in it), then from their bases the coarser cells and those whose bundle is not there (an area published before its bundles).
+    /// `want` read and decoded into the search's cells (from the device alone when `local`): the cells at [`BUNDLED_FROM`] or finer from their bundles, a bundle answering for all four of its cells (one without routing has no section in it), then from their bases the coarser cells and those whose bundle is not there (an area published before its bundles). Several reads over the network go on threads of their own; one read, or reads from the device, are made here ([`each`]).
     fn fetch(&mut self, want: &[CellKey]) {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
         let t = std::time::Instant::now();
         let local = self.local;
-        let read = move |s: &Arc<dyn CellStore>, k: CellKey| if local { s.get_local(k) } else { s.get(k) };
+        // The time in reads (the vault and the network) and in decoding, summed over the threads.
+        let (read_ns, decode_ns) = (AtomicU64::new(0), AtomicU64::new(0));
+        let read = |s: &Arc<dyn CellStore>, k: CellKey| {
+            let t = std::time::Instant::now();
+            let f = if local { s.get_local(k) } else { s.get(k) };
+            read_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+            f
+        };
         if let Some(bundles) = &self.bundles {
             let mut parents: Vec<CellKey> = Vec::new();
             for k in want.iter().filter(|k| k.depth >= BUNDLED_FROM && !self.pending.contains_key(k)) {
@@ -283,29 +319,23 @@ impl Cells {
                     parents.push(p);
                 }
             }
-            // Each bundle's cells asked for decoded on its thread; the others kept coded.
-            type Opened = (CellKey, Vec<(CellKey, Option<RouteCell>)>, Vec<(CellKey, mahere_tiles::publish::BundledRoute)>);
-            let found: Vec<Opened> = std::thread::scope(|s| {
-                let hs: Vec<_> = parents
-                    .iter()
-                    .map(|&p| {
-                        s.spawn(move || {
-                            let Fetch::Bytes(b) = read(bundles, p) else { return None };
-                            let (mut asked, mut later) = (Vec::new(), Vec::new());
-                            for (k, r) in mahere_tiles::publish::route_bundle_cells(&b) {
-                                if want.contains(&k) {
-                                    asked.push((k, r.decode()));
-                                } else {
-                                    later.push((k, r));
-                                }
-                            }
-                            Some((p, asked, later))
-                        })
-                    })
-                    .collect();
-                hs.into_iter().filter_map(|h| h.join().ok().flatten()).collect()
+            // Each bundle's cells asked for decoded where it was read; the others kept coded.
+            let (found, n) = each(&parents, !local, |&p| {
+                let Fetch::Bytes(b) = read(bundles, p) else { return None };
+                let t = std::time::Instant::now();
+                let (mut asked, mut later) = (Vec::new(), Vec::new());
+                for (k, r) in mahere_tiles::publish::route_bundle_cells(&b) {
+                    if want.contains(&k) {
+                        asked.push((k, r.decode()));
+                    } else {
+                        later.push((k, r));
+                    }
+                }
+                decode_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+                Some((p, asked, later))
             });
-            for (p, asked, later) in found {
+            self.spawned += n;
+            for (p, asked, later) in found.into_iter().flatten() {
                 for (k, r) in asked {
                     self.keep(k, r);
                 }
@@ -325,26 +355,26 @@ impl Cells {
         }
         let rest: Vec<CellKey> = want.iter().copied().filter(|k| !self.got.contains_key(k) && !self.pending.contains_key(k)).collect();
         let store = &self.store;
-        let got: Vec<(CellKey, Option<RouteCell>)> = std::thread::scope(|s| {
-            let hs: Vec<_> = rest
-                .iter()
-                .map(|&k| {
-                    s.spawn(move || {
-                        (k, match read(store, k) {
-                            Fetch::Bytes(b) => mahere_tiles::decode_route(&b),
-                            _ => None,
-                        })
-                    })
-                })
-                .collect();
-            hs.into_iter().filter_map(|h| h.join().ok()).collect()
+        let (got, n) = each(&rest, !local, |&k| {
+            let r = match read(store, k) {
+                Fetch::Bytes(b) => {
+                    let t = std::time::Instant::now();
+                    let r = mahere_tiles::decode_route(&b);
+                    decode_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+                    r
+                }
+                _ => None,
+            };
+            (k, r)
         });
+        self.spawned += n;
         for (k, r) in got {
             self.keep(k, r);
         }
-        if std::env::var_os("MAHERE_ROUTE_LOG").is_some() {
-            READ_NS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        }
+        self.fetches += 1;
+        self.fetch_ns += t.elapsed().as_nanos() as u64;
+        self.read_ns += read_ns.into_inner();
+        self.decode_ns += decode_ns.into_inner();
     }
 
     /// A cell's routing kept in the search's cells, and in the shared cache when it has any (an absent cell may arrive later).
@@ -425,7 +455,7 @@ fn snap_down(cells: &mut Cells, lat: f64, lon: f64, travel: Travel) -> (T, Vec<(
 
 /// The best route from one point to another by stepping trixel to trixel: what [`find`] did before the graph (2026-10-25), kept to check the graph's routes against.
 pub fn find_trixels(store: Arc<dyn CellStore>, dem: Arc<dyn CellStore>, from: (f64, f64), to: (f64, f64), travel: Travel) -> Result<Route, String> {
-    let mut cells = Cells { store: store.clone(), bundles: None, got: HashMap::new(), pending: HashMap::new(), cache: None, local: false };
+    let mut cells = Cells { store: store.clone(), bundles: None, got: HashMap::new(), pending: HashMap::new(), fetches: 0, fetch_ns: 0, spawned: 0, read_ns: 0, decode_ns: 0, stop: None, cache: None, local: false };
     let (a, b) = (T::of(from.0, from.1), T::of(to.0, to.1));
     if a.d != b.d {
         return Err("the ends are in different diamonds of the map; routes cross no diamond yet".into());
@@ -763,12 +793,15 @@ fn stand(cells: &mut Cells, t: T, osm: i64) -> Option<(Stand, Arc<RouteCell>, u1
 /// `dem` is where the terrain comes from for the climb (the base store itself for cells baked whole).
 pub fn find(store: Arc<dyn CellStore>, dem: Arc<dyn CellStore>, from: (f64, f64), to: (f64, f64), travel: Travel) -> Result<Route, String> {
     // A cache of its own, so the search's cells are not read again to draw the line, as the app's shared cache does for it.
-    find_cached(store, None, dem, from, to, travel, Some(Arc::new(RouteCache::default())))
+    find_cached(store, None, dem, from, to, travel, Some(Arc::new(RouteCache::default())), None)
 }
 
 /// [`find`] through a cache of cells kept across searches.
-pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>>, dem: Arc<dyn CellStore>, from: (f64, f64), to: (f64, f64), travel: Travel, cache: Option<Arc<RouteCache>>) -> Result<Route, String> {
-    let mut cells = Cells { store: store.clone(), bundles, got: HashMap::new(), pending: HashMap::new(), cache, local: false };
+/// `stop`: set when the route is no longer wanted (another asked for in its place), the search ends there (2026-11-28: on ferros a route asked for again while one ran left both computing, each the slower).
+#[allow(clippy::too_many_arguments)]
+pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>>, dem: Arc<dyn CellStore>, from: (f64, f64), to: (f64, f64), travel: Travel, cache: Option<Arc<RouteCache>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>) -> Result<Route, String> {
+    let t0 = std::time::Instant::now();
+    let mut cells = Cells { store: store.clone(), bundles, got: HashMap::new(), pending: HashMap::new(), fetches: 0, fetch_ns: 0, spawned: 0, read_ns: 0, decode_ns: 0, stop: stop.clone(), cache, local: false };
     let (a, starts) = snap_down(&mut cells, from.0, from.1, travel);
     let (b, ends) = snap_down(&mut cells, to.0, to.1, travel);
     if std::env::var_os("MAHERE_ROUTE_LOG").is_some() {
@@ -890,6 +923,7 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
     end_cells.sort_unstable_by_key(|k| (k.depth, k.raw()));
     end_cells.dedup();
     let mut done: Option<(usize, f64)> = None;
+    let (t_search, mut pops) = (std::time::Instant::now(), 0u32);
     while let Some(Reverse((_, i))) = open.pop() {
         let (n, g, _, via_here) = states[i];
         if done.is_some_and(|(_, best)| g >= best) {
@@ -903,6 +937,10 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
         }
         if states.len() > MAX_STATES {
             return Err(format!("gave up after {} nodes; too far for one search yet", states.len()));
+        }
+        pops += 1;
+        if pops % (1 << 10) == 0 && stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err("another route was asked for".into());
         }
         let Some(cell) = cells.get(n.key) else { continue };
         let Some(w) = cell.ways.iter().position(|x| x.osm == n.osm).map(|p| p as u16 + 1) else { continue };
@@ -1067,6 +1105,7 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
         }
         eprintln!("route: cells by depth (read, with routing): {}", by_depth.iter().enumerate().filter(|(_, n)| n.0 > 0).map(|(d, n)| format!("d{d} {}/{}", n.0, n.1)).collect::<Vec<_>>().join(", "));
     }
+    let (snapped, searched, visited) = (t_search.duration_since(t0), t_search.elapsed(), states.len());
     let Some((last, seconds)) = done else { return Err("no route between them on the ways baked so far".into()) };
     // The nodes back to the start, then the trixels: along each corridor its traced run, at a turn or a hop the node itself.
     let mut nodes = Vec::new();
@@ -1185,14 +1224,31 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
     }
     // Every run drawn through the finest cells the device holds (Nick 2026-10-26: "no cutting switchbacks"): the search's coarse corridors are its hierarchy, the line is the road.
     let t_fine = std::time::Instant::now();
-    let mut fine = Cells { store: store.clone(), bundles: cells.bundles.clone(), got: HashMap::new(), pending: HashMap::new(), cache: cells.cache.clone(), local: true };
+    let mut fine = Cells { store: store.clone(), bundles: cells.bundles.clone(), got: HashMap::new(), pending: HashMap::new(), fetches: 0, fetch_ns: 0, spawned: 0, read_ns: 0, decode_ns: 0, stop: None, cache: cells.cache.clone(), local: true };
     for run in &mut runs {
         refine(&mut fine, run);
     }
-    if std::env::var_os("MAHERE_ROUTE_LOG").is_some() {
-        eprintln!("refined {} runs through {} cells in {:.0} ms", runs.len(), fine.got.len(), t_fine.elapsed().as_secs_f64() * 1e3);
-    }
-    finish_runs(&mut cells, &dem, travel, from, to, a, b, seconds, runs)
+    let refined = t_fine.elapsed();
+    let t_finish = std::time::Instant::now();
+    let r = finish_runs(&mut cells, &dem, travel, from, to, a, b, seconds, runs);
+    // Where a route's time went, on the console (2026-11-28: a 4 km route took 80 s on ferros, 1.5 on the desktop).
+    let ms = |d: std::time::Duration| d.as_millis();
+    eprintln!(
+        "route: {visited} nodes; snapping {} ms, the search {} ms, the line {} ms ({} cells), the climb and turns {} ms; {} cells read ({} from bundles kept coded), {} rounds of reading in {} ms on {} threads (the reads {} ms, the decoding {} ms, summed over the threads)",
+        ms(snapped),
+        ms(searched),
+        ms(refined),
+        fine.got.len(),
+        ms(t_finish.elapsed()),
+        cells.got.len(),
+        cells.pending.len(),
+        cells.fetches + fine.fetches,
+        (cells.fetch_ns + fine.fetch_ns) / 1_000_000,
+        cells.spawned + fine.spawned,
+        (cells.read_ns + fine.read_ns) / 1_000_000,
+        (cells.decode_ns + fine.decode_ns) / 1_000_000
+    );
+    r
 }
 
 /// A route from its runs: the chain of trixels with each step's metres (a corridor's length spread along its run, so the route measures the road and not the staircase of trixel centres, 3 percent long on a winding road), finished, and keeping its runs to be drawn again finer.

@@ -434,6 +434,8 @@ pub struct MapCore {
     route: Option<Arc<route::Route>>,
     pub route_version: u64,
     route_rx: Option<std::sync::mpsc::Receiver<Result<route::Route, String>>>,
+    /// The running route search's stop: set when another is asked for or the route is cleared, so the old one ends instead of computing beside the new.
+    route_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The route being drawn again through finer cells, and whether cells arrived since it last was (Nick 2026-10-26: zooming in on a stretch fixes its line).
     refine_rx: Option<std::sync::mpsc::Receiver<Option<route::Route>>>,
     refine_due: bool,
@@ -555,6 +557,7 @@ impl MapCore {
             route: None,
             route_version: 0,
             route_rx: None,
+            route_stop: None,
             refine_rx: None,
             refine_due: false,
             refine_at: None,
@@ -1355,7 +1358,15 @@ impl MapCore {
         }
     }
 
+    /// The running route search told to stop.
+    fn stop_route(&mut self) {
+        if let Some(s) = self.route_stop.take() {
+            s.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     fn clear_route(&mut self) {
+        self.stop_route();
         if self.route.take().is_some() {
             self.route_version += 1;
         }
@@ -1380,13 +1391,17 @@ impl MapCore {
         let dem = layers.as_ref().map_or(store.clone(), |l| l.dem.clone());
         // The cells past the coarsest depth from their route bundles, where cells come in layers.
         let bundles = layers.and_then(|l| l.route);
+        // The search before this one, if it still runs, stops: its answer would be dropped.
+        self.stop_route();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.route_stop = Some(stop.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let cache = self.route_cache.clone();
         // What a route search did, on the console (2026-11-27: on ferros routes never came and nothing said why).
         eprintln!("route: asked by {} from {:.5},{:.5} to {:.5},{:.5}", travel.word(), from.0, from.1, to.0, to.1);
         std::thread::spawn(move || {
             let t = Instant::now();
-            let r = route::find_cached(store, bundles, dem, from, to, travel, Some(cache));
+            let r = route::find_cached(store, bundles, dem, from, to, travel, Some(cache), Some(stop));
             match &r {
                 Ok(route) => eprintln!("route: found {:.2} km, {:.0} min, in {} ms", route.metres / 1000., route.seconds / 60., t.elapsed().as_millis()),
                 Err(e) => eprintln!("route: none after {} ms: {e}", t.elapsed().as_millis()),
