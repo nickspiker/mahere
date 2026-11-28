@@ -54,6 +54,9 @@ pub struct Theme {
 /// What each label colour is for, by index.
 pub const LABEL_NAMES: [&str; 11] = ["Places", "Summits", "Water names", "Roads", "Trails", "Boundaries", "Area names", "Small marks", "Halo", "Route", "Route casing"];
 
+/// The lettering palette's slot for the route's line (the next, its casing).
+pub const LABEL_ROUTE: usize = 9;
+
 /// Labels on a light ground: dark letters on a paper halo.
 pub const LABELS_LIGHT: [[u8; 4]; 11] = [[30, 30, 34, 255], [90, 54, 26, 255], [26, 82, 134, 255], [44, 44, 48, 255], [116, 42, 24, 255], [42, 92, 44, 255], [46, 94, 48, 255], [70, 70, 76, 255], [242, 240, 232, 210], [30, 110, 240, 255], [255, 255, 255, 255]];
 

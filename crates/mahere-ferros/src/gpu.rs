@@ -598,6 +598,8 @@ impl GpuMap {
     /// The panel and the screen's marks (compass, pins, the GPS) as the overlay, a resident layer in each frame region: painted again only when what they show changed, and only the box that changed summed into the region's copy. The globe's loading ring is the kernel's own (`kernel::Ring`), so it is not here.
     fn overlay(&mut self, app: &mut DeviceApp<NoGpu>, w: usize, h: usize, region: usize) {
         use std::hash::{Hash, Hasher};
+        // The route's line and the recorded track go with the marks: this map draws the lettering's glyphs, not its strokes (2026-11-28: "The route itself doesn't show"). As wide as the lettering draws them elsewhere (labels.rs: a third of its font).
+        app.map.marks_lines = Some((app.panel.label_font_px() * 0.32).max(3.) * 0.5);
         let map = &app.map;
         let c = map.cam;
         let hash = |f: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
@@ -606,10 +608,12 @@ impl GpuMap {
             hs.finish()
         };
         // What the marks show (`MapCore::overlay_marks`: the compass with its heading and zoom, the GPS, the pins), and what the panel shows (its rows, its readouts, the zoom and the contours' spacing); each painted again only when its own changed.
-        let pinned = map.gps.is_some() || [map.pin_a, map.pin_b, map.nav_to, map.found_at].iter().any(|p| p.is_some());
+        // Anything placed on the ground (the fix, a pin, the route, the track) moves with the camera, so the marks are painted again as it moves.
+        let pinned = map.gps.is_some() || [map.pin_a, map.pin_b, map.nav_to, map.found_at].iter().any(|p| p.is_some()) || map.route_points().is_some() || map.track.len() > 1;
         let marks_key = hash(&|hs| {
             // The bearing as the compass can show it (2^-8 radians turn its arrow's tip a tenth of a pixel): the two-finger solve moves it by less every frame, and each was a repaint.
             (w, h, (c.bearing() * (1u32 << 8) as f64).round() as i64, map.zoom_depth(), map.past_data(), map.layers().bits()).hash(hs);
+            map.marks_lines.map(f32::to_bits).hash(hs);
             map.marks_state().hash(hs);
             if pinned {
                 (c.lat().to_bits(), c.lon().to_bits(), c.ppd.to_bits()).hash(hs);

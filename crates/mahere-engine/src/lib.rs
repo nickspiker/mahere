@@ -398,6 +398,8 @@ pub struct MapCore {
     pub marker_style: u8,
     /// The track being recorded, drawn as it grows (Nick: "Draw what's being recorded"), in its own colour.
     pub track: Vec<(f64, f64)>,
+    /// The route's line and the recorded track drawn with the marks, half this many pixels wide, for a host whose map draws neither (ferros's GPU map, whose lettering is its glyphs alone: 2026-11-28, "The route itself doesn't show"); None where the lettering's strokes draw them.
+    pub marks_lines: Option<f32>,
     pub track_rgba: [u8; 4],
     pub track_version: u64,
     pub pen_width: f32,
@@ -536,6 +538,7 @@ impl MapCore {
             marker_on: true,
             marker_style: 0,
             track: Vec::new(),
+            marks_lines: None,
             track_rgba: TRACK_RGBA,
             track_version: 0,
             pen_width: 6.0,
@@ -1995,6 +1998,9 @@ impl MapCore {
         if with_ring {
             self.draw_globe_ring(w, h);
         }
+        if let Some(half) = self.marks_lines {
+            self.draw_lines(w, h, half);
+        }
         self.draw_pins(w, h);
         self.marks_at = Some((w, h, self.ink));
         (&self.canvas, cleared.union(self.ink))
@@ -2025,6 +2031,26 @@ impl MapCore {
     }
 
     /// The route pins: the start green, the end and the destination red, the search's place blue, each a disc in a white ring.
+    /// The recorded track, then the route over it, as lines half `half` pixels wide in their own colours (the route the theme's, the lettering's route colour): a point less than half a pixel from the last drawn is passed over.
+    fn draw_lines(&mut self, w: usize, h: usize, half: f32) {
+        let route_rgb = self.themes.get(self.theme).map_or(theme::LABELS_LIGHT, |t| t.label)[theme::LABEL_ROUTE];
+        let t = self.track_rgba;
+        let lines: [(Vec<(f64, f64)>, [u8; 3]); 2] = [(self.track.clone(), [t[0], t[1], t[2]]), (self.route.as_ref().map_or(Vec::new(), |r| r.pts.clone()), [route_rgb[0], route_rgb[1], route_rgb[2]])];
+        for (pts, rgb) in lines {
+            let mut last: Option<(f32, f32)> = None;
+            for (lat, lon) in pts {
+                let (x, y) = self.cam.geo_to_screen(lat, lon, w, h);
+                let p = (x as f32, y as f32);
+                match last {
+                    Some(q) if (p.0 - q.0).hypot(p.1 - q.1) < 0.5 => continue,
+                    Some(q) => self.seg(w, h, q.0, q.1, p.0, p.1, half, rgb),
+                    None => {}
+                }
+                last = Some(p);
+            }
+        }
+    }
+
     fn draw_pins(&mut self, w: usize, h: usize) {
         let r = (w.min(h) as f32 / 70.0).max(9.0);
         for (at, colour) in [(self.found_at, [64u8, 156, 255]), (self.pin_a, [52, 168, 83]), (self.pin_b, [220, 60, 50]), (self.nav_to, [220, 60, 50])] {
@@ -3338,7 +3364,7 @@ impl MapCore {
         use std::hash::{Hash, Hasher};
         let at = |p: Option<(f64, f64)>| p.map(|(a, b)| (a.to_bits(), b.to_bits()));
         let mut hs = std::hash::DefaultHasher::new();
-        (at(self.pin_a), at(self.pin_b), at(self.nav_to), at(self.found_at), at(self.measure.map(|m| m.target)), self.measure.map(|m| m.from_fix), self.ruler).hash(&mut hs);
+        (at(self.pin_a), at(self.pin_b), at(self.nav_to), at(self.found_at), at(self.measure.map(|m| m.target)), self.measure.map(|m| m.from_fix), self.ruler, self.track.len()).hash(&mut hs);
         (self.route_version, self.route_rx.is_some(), &self.route_error, self.route_mode as u8, self.travel.map(|t| t.word())).hash(&mut hs);
         hs.finish()
     }

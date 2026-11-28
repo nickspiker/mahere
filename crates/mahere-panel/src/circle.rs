@@ -1340,8 +1340,8 @@ fn pie(canvas: &mut Canvas, x: f32, y: f32, inner: f32, r: f32, f: f32, fill: u3
     }
 }
 
-/// The loading ring's white and black.
-const WHITE: u32 = ink(0xFF_FF_FF, 255);
+/// The loading ring's white and black: the white a stop under the panel's white (owner 2026-11-28: "a bit bright, let's go 1 stop darker"), half its light, 0xFF times the square root of a half in gamma-2 bytes.
+const WHITE: u32 = ink(0xB4_B4_B4, 255);
 const BLACK: u32 = ink(0x00_00_00, 255);
 
 impl Panel {
