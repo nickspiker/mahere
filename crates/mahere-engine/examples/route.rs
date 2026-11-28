@@ -89,8 +89,12 @@ fn main() {
         _ => (store, dem, bundles),
     };
     let t = std::time::Instant::now();
-    match mahere_engine::route::find_cached(store, bundles, dem, (n(2), n(3)), (n(4), n(5)), travel, Some(Arc::new(Default::default())), None) {
+    let found = mahere_engine::route::find_cached(store, bundles, (n(2), n(3)), (n(4), n(5)), travel, Some(Arc::new(Default::default())), None);
+    let shown = t.elapsed();
+    // The ground after, as the app reads it once the route is on the screen.
+    match found.map(|r| mahere_engine::route::with_terrain(&r, &dem).unwrap_or(r)) {
         Ok(r) => {
+            println!("shown after {} ms, its profile and climb {} ms after that", shown.as_millis(), (t.elapsed() - shown).as_millis());
             let longest = r.pts.windows(2).map(|p| ((p[0].0 - p[1].0).powi(2) + ((p[0].1 - p[1].1) * p[0].0.to_radians().cos()).powi(2)).sqrt() * 111_320.0).fold(0.0, f64::max);
             println!("{} {:.2} km, {:.0} min, {:.0} m climbed, found in {:.0} ms; {} points, the longest piece {:.0} m", r.travel.word(), r.metres / 1000.0, r.seconds / 60.0, r.climb_m, t.elapsed().as_secs_f64() * 1e3, r.pts.len(), longest);
             for s in &r.steps {

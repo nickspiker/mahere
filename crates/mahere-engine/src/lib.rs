@@ -436,6 +436,8 @@ pub struct MapCore {
     route_rx: Option<std::sync::mpsc::Receiver<Result<route::Route, String>>>,
     /// The running route search's stop: set when another is asked for or the route is cleared, so the old one ends instead of computing beside the new.
     route_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The found route again with the ground along it, when it comes ([`route::with_terrain`]).
+    terrain_rx: Option<std::sync::mpsc::Receiver<route::Route>>,
     /// The route being drawn again through finer cells, and whether cells arrived since it last was (Nick 2026-10-26: zooming in on a stretch fixes its line).
     refine_rx: Option<std::sync::mpsc::Receiver<Option<route::Route>>>,
     refine_due: bool,
@@ -558,6 +560,7 @@ impl MapCore {
             route_version: 0,
             route_rx: None,
             route_stop: None,
+            terrain_rx: None,
             refine_rx: None,
             refine_due: false,
             refine_at: None,
@@ -1307,7 +1310,7 @@ impl MapCore {
 
     /// Integrate async-loaded cells. True if a redraw is due: cells arrived or the camera/sun/GPS changed since the last render.
     pub fn tick(&mut self, _w: usize, _h: usize) -> bool {
-        let routed = self.poll_route() | self.poll_refine();
+        let routed = self.poll_route() | self.poll_refine() | self.poll_terrain();
         self.follow_fix();
         let arrived = self.res.drain();
         if arrived > 0 {
@@ -1367,6 +1370,7 @@ impl MapCore {
 
     fn clear_route(&mut self) {
         self.stop_route();
+        self.terrain_rx = None;
         if self.route.take().is_some() {
             self.route_version += 1;
         }
@@ -1395,20 +1399,31 @@ impl MapCore {
         self.stop_route();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.route_stop = Some(stop.clone());
+        let (ttx, trx) = std::sync::mpsc::channel();
         let (tx, rx) = std::sync::mpsc::channel();
         let cache = self.route_cache.clone();
         // What a route search did, on the console (2026-11-27: on ferros routes never came and nothing said why).
         eprintln!("route: asked by {} from {:.5},{:.5} to {:.5},{:.5}", travel.word(), from.0, from.1, to.0, to.1);
         std::thread::spawn(move || {
             let t = Instant::now();
-            let r = route::find_cached(store, bundles, dem, from, to, travel, Some(cache), Some(stop));
+            let r = route::find_cached(store, bundles, from, to, travel, Some(cache), Some(stop.clone()));
             match &r {
                 Ok(route) => eprintln!("route: found {:.2} km, {:.0} min, in {} ms", route.metres / 1000., route.seconds / 60., t.elapsed().as_millis()),
                 Err(e) => eprintln!("route: none after {} ms: {e}", t.elapsed().as_millis()),
             }
+            // The route shown at once; the ground along it (the profile, a rider's or walker's climb and time) after, unless another route was asked for meanwhile (Nick 2026-11-28: "frontload it as much as possible").
+            let found = r.as_ref().ok().cloned();
             let _ = tx.send(r);
+            if let Some(route) = found.filter(|_| !stop.load(std::sync::atomic::Ordering::Relaxed)) {
+                let t = Instant::now();
+                if let Some(grounded) = route::with_terrain(&route, &dem) {
+                    eprintln!("route: its profile and climb in {} ms more", t.elapsed().as_millis());
+                    let _ = ttx.send(grounded);
+                }
+            }
         });
         self.route_rx = Some(rx);
+        self.terrain_rx = Some(trx);
         self.route_asked = Some(Instant::now());
         self.route_error = None;
         self.dirty = true;
@@ -1444,6 +1459,20 @@ impl MapCore {
             return false;
         }
         self.route = Some(Arc::new(r));
+        self.route_version += 1;
+        self.dirty = true;
+        true
+    }
+
+    /// The route's ground come in: kept while the route shown is the one it was read for, still without its own (a finer line drawn meanwhile has its ground already).
+    fn poll_terrain(&mut self) -> bool {
+        let Some(rx) = &self.terrain_rx else { return false };
+        let Ok(grounded) = rx.try_recv() else { return false };
+        self.terrain_rx = None;
+        if self.route_rx.is_some() || !self.route.as_ref().is_some_and(|r| r.waits_for_terrain()) {
+            return false;
+        }
+        self.route = Some(Arc::new(grounded));
         self.route_version += 1;
         self.dirty = true;
         true
@@ -2722,7 +2751,7 @@ mod tests {
         assert_eq!(map.route_card(), vec!["Tap where to go".to_string()]);
         map.nav_to = Some(pts[2]);
         assert_eq!(map.route_card(), vec!["Waiting for a GPS fix".to_string()]);
-        map.route = Some(Arc::new(route::Route { travel: route::Travel::Foot, pts: pts.clone(), metres: 3000.0, seconds: 3000.0, climb_m: 0.0, steps: vec![route::Step { name: "North Road".into(), turn: "Start", at_m: 0.0 }, route::Step { name: "East Road".into(), turn: "Turn right onto", at_m: 2000.0 }], profile: Vec::new(), again: None }));
+        map.route = Some(Arc::new(route::Route { travel: route::Travel::Foot, pts: pts.clone(), metres: 3000.0, seconds: 3000.0, climb_m: 0.0, steps: vec![route::Step { name: "North Road".into(), turn: "Start", at_m: 0.0 }, route::Step { name: "East Road".into(), turn: "Turn right onto", at_m: 2000.0 }], profile: Vec::new(), again: None, terrain: None }));
         map.gps = Some(GpsFix { lat: lat0 + deg(1500.0), lon: lon0, accuracy_m: 5.0, height_m: None, v_accuracy_m: None });
         assert_eq!(map.route_card(), vec!["In 500 m: Turn right onto East Road".to_string(), "1.5 km \u{b7} 25 min left".to_string()]);
 
@@ -3260,7 +3289,9 @@ impl MapCore {
                         .collect();
                     (p, r.metres, r.profile.iter().find(|e| !e.is_nan()).copied(), r.profile.iter().rev().find(|e| !e.is_nan()).copied())
                 }
-                _ => (Vec::new(), 0.0, None, None),
+                // Its length at once; the profile comes with its ground.
+                Some(r) => (Vec::new(), r.metres, None, None),
+                None => (Vec::new(), 0.0, None, None),
             };
             return Some(MeasureView { origin_px: (0.0, 0.0), target_px: (0.0, 0.0), distance_m, bearing_deg: 0.0, elev_origin, elev_target, profile, info: self.route_card(), ruler: false, target: at, route: true });
         }

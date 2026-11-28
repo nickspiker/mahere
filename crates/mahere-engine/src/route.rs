@@ -68,6 +68,17 @@ pub struct Route {
     pub profile: Vec<f32>,
     /// What draws the route again through finer cells as they arrive (Nick 2026-10-26: zooming in on a stretch fixes its line).
     pub(crate) again: Option<Again>,
+    /// What its profile and climb are read from, until they are ([`with_terrain`]): the route is shown first and its ground comes after (Nick 2026-11-28: "frontload it as much as possible, seeing the elevation profile come in later is totally fine").
+    pub(crate) terrain: Option<Terrain>,
+}
+
+/// A route's way as its terrain is read along it: each trixel with the metres to it, whether it is on a ferry, and its ends.
+#[derive(Clone, Debug)]
+pub(crate) struct Terrain {
+    chain: Vec<(T, f64)>,
+    afloat: Vec<bool>,
+    a: T,
+    b: T,
 }
 
 /// A route's runs and ends, kept so it can be finished again once finer cells are on the device.
@@ -83,6 +94,11 @@ pub(crate) struct Again {
 }
 
 impl Route {
+    /// Whether the ground along it is still to be read ([`with_terrain`]): its profile and climb not yet there.
+    pub fn waits_for_terrain(&self) -> bool {
+        self.terrain.is_some()
+    }
+
     /// How many of the route's runs are drawn coarser than the finest depth: finer cells arriving could refine them.
     pub fn coarse_runs(&self) -> usize {
         self.again.as_ref().map_or(0, |a| a.runs.iter().filter(|r| r.t.first().is_some_and(|t| t.depth < ROUTE_DEPTH)).count())
@@ -104,7 +120,7 @@ pub fn refine_route(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore
         return None;
     }
     let mut cells = Cells { store, bundles, got: HashMap::new(), pending: HashMap::new(), fetches: 0, fetch_ns: 0, spawned: 0, read_ns: 0, decode_ns: 0, stop: None, cache, local: true };
-    finish_runs(&mut cells, &dem, again.travel, again.from, again.to, again.a, again.b, again.seconds, runs).ok()
+    finish_runs(&mut cells, again.travel, again.from, again.to, again.a, again.b, again.seconds, runs).ok().map(|r| with_terrain(&r, &dem).unwrap_or(r))
 }
 
 /// How many points the route's elevation profile has.
@@ -571,7 +587,7 @@ pub fn find_trixels(store: Arc<dyn CellStore>, dem: Arc<dyn CellStore>, from: (f
     }
     chain.reverse();
     let chain = chain.iter().enumerate().map(|(k, &(t, osm))| (t, osm, if k == 0 { 0.0 } else { crow(chain[k - 1].0.lat_lon(), t.lat_lon()) })).collect();
-    finish(&mut cells, &dem, travel, from, to, a, b, seconds, chain)
+    finish(&mut cells, travel, from, to, a, b, seconds, chain).map(|r| with_terrain(&r, &dem).unwrap_or(r))
 }
 
 /// A node of the graph a search stands on: the cell, the node cluster's name and the way (by OSM id).
@@ -790,16 +806,17 @@ fn stand(cells: &mut Cells, t: T, osm: i64) -> Option<(Stand, Arc<RouteCell>, u1
 }
 
 /// The best route from one point to another, or why there is none: a search over the cells' graphs, node to node along corridors, onto other ways at junctions, across cells (and diamonds) at the edges.
-/// `dem` is where the terrain comes from for the climb (the base store itself for cells baked whole).
+/// `dem` is where the terrain comes from for the profile and the climb (the base store itself for cells baked whole), read once the route is found ([`with_terrain`]).
 pub fn find(store: Arc<dyn CellStore>, dem: Arc<dyn CellStore>, from: (f64, f64), to: (f64, f64), travel: Travel) -> Result<Route, String> {
     // A cache of its own, so the search's cells are not read again to draw the line, as the app's shared cache does for it.
-    find_cached(store, None, dem, from, to, travel, Some(Arc::new(RouteCache::default())), None)
+    let r = find_cached(store, None, from, to, travel, Some(Arc::new(RouteCache::default())), None)?;
+    Ok(with_terrain(&r, &dem).unwrap_or(r))
 }
 
 /// [`find`] through a cache of cells kept across searches.
 /// `stop`: set when the route is no longer wanted (another asked for in its place), the search ends there (2026-11-28: on ferros a route asked for again while one ran left both computing, each the slower).
 #[allow(clippy::too_many_arguments)]
-pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>>, dem: Arc<dyn CellStore>, from: (f64, f64), to: (f64, f64), travel: Travel, cache: Option<Arc<RouteCache>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>) -> Result<Route, String> {
+pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>>, from: (f64, f64), to: (f64, f64), travel: Travel, cache: Option<Arc<RouteCache>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>) -> Result<Route, String> {
     let t0 = std::time::Instant::now();
     let mut cells = Cells { store: store.clone(), bundles, got: HashMap::new(), pending: HashMap::new(), fetches: 0, fetch_ns: 0, spawned: 0, read_ns: 0, decode_ns: 0, stop: stop.clone(), cache, local: false };
     let (a, starts) = snap_down(&mut cells, from.0, from.1, travel);
@@ -1230,11 +1247,11 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
     }
     let refined = t_fine.elapsed();
     let t_finish = std::time::Instant::now();
-    let r = finish_runs(&mut cells, &dem, travel, from, to, a, b, seconds, runs);
+    let r = finish_runs(&mut cells, travel, from, to, a, b, seconds, runs);
     // Where a route's time went, on the console (2026-11-28: a 4 km route took 80 s on ferros, 1.5 on the desktop).
     let ms = |d: std::time::Duration| d.as_millis();
     eprintln!(
-        "route: {visited} nodes; snapping {} ms, the search {} ms, the line {} ms ({} cells), the climb and turns {} ms; {} cells read ({} from bundles kept coded), {} rounds of reading in {} ms on {} threads (the reads {} ms, the decoding {} ms, summed over the threads)",
+        "route: {visited} nodes; snapping {} ms, the search {} ms, the line {} ms ({} cells), the turns {} ms; {} cells read ({} from bundles kept coded), {} rounds of reading in {} ms on {} threads (the reads {} ms, the decoding {} ms, summed over the threads)",
         ms(snapped),
         ms(searched),
         ms(refined),
@@ -1253,7 +1270,7 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
 
 /// A route from its runs: the chain of trixels with each step's metres (a corridor's length spread along its run, so the route measures the road and not the staircase of trixel centres, 3 percent long on a winding road), finished, and keeping its runs to be drawn again finer.
 #[allow(clippy::too_many_arguments)]
-fn finish_runs(cells: &mut Cells, dem: &Arc<dyn CellStore>, travel: Travel, from: (f64, f64), to: (f64, f64), a: T, b: T, seconds: f64, runs: Vec<Run>) -> Result<Route, String> {
+fn finish_runs(cells: &mut Cells, travel: Travel, from: (f64, f64), to: (f64, f64), a: T, b: T, seconds: f64, runs: Vec<Run>) -> Result<Route, String> {
     let mut chain: Vec<(T, i64, f64)> = Vec::new();
     for run in &runs {
         let start = chain.len();
@@ -1282,7 +1299,7 @@ fn finish_runs(cells: &mut Cells, dem: &Arc<dyn CellStore>, travel: Travel, from
             }
         }
     }
-    let mut route = finish(cells, dem, travel, from, to, a, b, seconds, chain)?;
+    let mut route = finish(cells, travel, from, to, a, b, seconds, chain)?;
     route.again = Some(Again { runs, from, to, a, b, seconds, travel });
     Ok(route)
 }
@@ -1358,19 +1375,15 @@ fn refine(cells: &mut Cells, run: &mut Run) {
 
 /// A route from its chain of trixels and ways: the points, the length, the steps with their turns, and for a bike or on foot the time and climb from the ground.
 #[allow(clippy::too_many_arguments)]
-fn finish(cells: &mut Cells, dem: &Arc<dyn CellStore>, travel: Travel, from: (f64, f64), to: (f64, f64), a: T, b: T, seconds: f64, chain: Vec<(T, i64, f64)>) -> Result<Route, String> {
+fn finish(cells: &mut Cells, travel: Travel, from: (f64, f64), to: (f64, f64), a: T, b: T, seconds: f64, chain: Vec<(T, i64, f64)>) -> Result<Route, String> {
     if chain.is_empty() {
         return Err("no route between them on the ways baked so far".into());
     }
-    let off_way = match travel {
-        Travel::Car => 15.0 / 3.6,
-        _ => 4.0 / 3.6,
-    };
     let names: HashMap<i64, String> = chain.iter().filter_map(|s| cells.ways(s.0).into_iter().find(|w| w.0 == s.1).map(|w| (s.1, w.1.name))).collect();
     // A ferry rides at sea level: its stretch of the profile is the water, not the seabed under it (Nick 2026-10-26: Puget Sound's floor showed under the Southworth ferry).
     let ferries: Vec<i64> = chain.iter().map(|s| s.1).filter(|&osm| cells.ways(chain.iter().find(|s| s.1 == osm).unwrap().0).into_iter().any(|w| w.0 == osm && w.1.class == FERRY)).collect();
     let afloat: Vec<bool> = chain.iter().map(|s| ferries.contains(&s.1)).collect();
-    let mut route = Route { travel, pts: Vec::with_capacity(chain.len()), metres: 0.0, seconds, climb_m: 0.0, steps: Vec::new(), profile: Vec::new(), again: None };
+    let mut route = Route { travel, pts: Vec::with_capacity(chain.len()), metres: 0.0, seconds, climb_m: 0.0, steps: Vec::new(), profile: Vec::new(), again: None, terrain: None };
     route.pts.push(from);
     let mut last_way = None;
     for (n, s) in chain.iter().enumerate() {
@@ -1400,28 +1413,39 @@ fn finish(cells: &mut Cells, dem: &Arc<dyn CellStore>, travel: Travel, from: (f6
         kept.push(step.clone());
     }
     route.steps = kept;
+    // The ground along it is read after, by [`with_terrain`]: the route is shown without waiting for it.
+    route.terrain = Some(Terrain { chain: chain.iter().map(|s| (s.0, s.2)).collect(), afloat, a, b });
+    Ok(route)
+}
+
+/// The route with the ground along it: its elevation profile, and for a rider or a walker its climb and the time the slopes make (a car's time is the roads'); None when it has it already. Read from the terrain after the route is found, so the route is shown first (on ferros the terrain was 3 to 10 s of a route's wait).
+pub fn with_terrain(route: &Route, dem: &Arc<dyn CellStore>) -> Option<Route> {
+    let Terrain { chain, afloat, a, b } = route.terrain.as_ref()?;
+    let mut r = route.clone();
+    r.terrain = None;
     let mut ground = Ground { store: dem.clone(), dems: HashMap::new() };
     // The profile: the ground at evenly spaced points along the chain.
     let mut along = 0.0;
     let mut k = 0;
-    route.profile = (0..PROFILE_SAMPLES)
+    r.profile = (0..PROFILE_SAMPLES)
         .map(|i| {
-            let want = route.metres * i as f64 / (PROFILE_SAMPLES - 1) as f64;
-            while k + 1 < chain.len() && along + chain[k + 1].2 <= want {
+            let want = r.metres * i as f64 / (PROFILE_SAMPLES - 1) as f64;
+            while k + 1 < chain.len() && along + chain[k + 1].1 <= want {
                 k += 1;
-                along += chain[k].2;
+                along += chain[k].1;
             }
             if afloat[k] { 0.0 } else { ground.elev(chain[k].0).unwrap_or(f32::NAN) }
         })
         .collect();
-    if travel != Travel::Car {
-        let (time, climb) = ground_time(&mut ground, &chain.iter().map(|s| s.0).collect::<Vec<_>>(), &afloat, travel);
-        route.climb_m = climb;
+    if r.travel != Travel::Car {
+        let off_way = 4.0 / 3.6;
+        let (time, climb) = ground_time(&mut ground, &chain.iter().map(|s| s.0).collect::<Vec<_>>(), afloat, r.travel);
+        r.climb_m = climb;
         if let Some(t) = time {
-            route.seconds = t + crow(a.lat_lon(), chain[0].0.lat_lon()) / off_way + crow(chain.last().unwrap().0.lat_lon(), b.lat_lon()) / off_way;
+            r.seconds = t + crow(a.lat_lon(), chain[0].0.lat_lon()) / off_way + crow(chain.last().unwrap().0.lat_lon(), b.lat_lon()) / off_way;
         }
     }
-    Ok(route)
+    Some(r)
 }
 
 /// Left, right or straight at step `n` of a chain: the turn between the heading over the thirty metres before and the thirty after.
@@ -1593,6 +1617,24 @@ mod tests {
         assert!(CROSSED.load(std::sync::atomic::Ordering::Relaxed) > before, "the crossings were never taken");
     }
 
+
+    /// A route comes back without the ground along it, to be shown at once, and [`with_terrain`] adds its profile after, the way and its turns as they were (Nick 2026-11-28: "frontload it as much as possible").
+    #[test]
+    fn the_route_first_its_ground_after() {
+        let (lat, lon) = (47.60f32, -122.33f32);
+        let east = road(1, vec![(lat, lon - 0.004), (lat, lon), (lat, lon + 0.004)], 0, 0);
+        let north = road(2, vec![(lat, lon), (lat + 0.004, lon)], 0, 0);
+        let cells = baked_with(&[east, north], &[(lat, lon)], false);
+        let (from, to) = ((lat as f64, lon as f64 - 0.0035), (lat as f64 + 0.0035, lon as f64));
+        let shown = find_cached(cells.clone(), None, from, to, Travel::Foot, Some(Arc::new(RouteCache::default())), None).unwrap();
+        assert!(shown.waits_for_terrain() && shown.profile.is_empty(), "no ground read for the route shown first");
+        let grounded = with_terrain(&shown, &cells).expect("its ground");
+        assert!(!grounded.waits_for_terrain() && grounded.profile.len() == PROFILE_SAMPLES);
+        assert_eq!((grounded.metres, grounded.pts.len(), grounded.steps.len()), (shown.metres, shown.pts.len(), shown.steps.len()), "the same way");
+        assert!(with_terrain(&grounded, &cells).is_none(), "read once");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        assert!(find_cached(cells.clone(), None, from, to, Travel::Foot, Some(Arc::new(RouteCache::default())), Some(stop)).is_err(), "a stopped search finds nothing");
+    }
     #[test]
     fn a_route_turns_only_where_ways_meet() {
         // A road east, a road north off its middle at a junction, and a bridge north over the east road's far end with no junction.
