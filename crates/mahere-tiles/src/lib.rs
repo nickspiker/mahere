@@ -25,6 +25,7 @@ pub use mahere_osm::names::Named;
 pub use mahere_osm as osm;
 pub use names::{IdCell, NameCell};
 pub mod names;
+pub mod coverage;
 pub mod publish;
 pub mod pyr;
 pub mod remote;

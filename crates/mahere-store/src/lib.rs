@@ -999,14 +999,12 @@ pub fn cell_stores(local: Option<&std::path::Path>, vault: Option<Arc<FlatStorag
     let remote = |l: Layer| Arc::new(HttpStore::layer(DEFAULT_CELLS_URL, l));
     match vault {
         Some(v) => {
-            let cache = VaultCells::open(v);
-            let layers = LayerStores {
-                dem: Arc::new(TieredStore::new(cache.layer(Layer::Dem), remote(Layer::Dem))),
-                img: Arc::new(TieredStore::new(cache.layer(Layer::Img), remote(Layer::Img))),
-                nir: Arc::new(TieredStore::new(cache.layer(Layer::Nir), remote(Layer::Nir))),
-                route: Some(Arc::new(TieredStore::new(cache.layer(Layer::Route), remote(Layer::Route)))),
-            };
-            (Arc::new(TieredStore::new(cache.clone(), remote(Layer::Base))), Some(layers), Some(cache))
+            let cache = VaultCells::open(v.clone());
+            // Which cells are published finer than the planet's depth: none asked of the bucket that it does not list (Nick 2026-11-29: "The massive 404's are fucking annoying"). Every published cell has a base, so its layers go by the base's bits.
+            let cover = load_coverage(v);
+            let tiered = |l: Layer| TieredStore::new(cache.layer(l), remote(l)).with_coverage(cover.clone(), l == Layer::Route);
+            let layers = LayerStores { dem: Arc::new(tiered(Layer::Dem)), img: Arc::new(tiered(Layer::Img)), nir: Arc::new(tiered(Layer::Nir)), route: Some(Arc::new(tiered(Layer::Route))) };
+            (Arc::new(TieredStore::new(cache.clone(), remote(Layer::Base)).with_coverage(cover, false)), Some(layers), Some(cache))
         }
         None => (remote(Layer::Base), Some(LayerStores { dem: remote(Layer::Dem), img: remote(Layer::Img), nir: remote(Layer::Nir), route: Some(remote(Layer::Route)) }), None),
     }
@@ -1765,4 +1763,33 @@ mod track_stats_tests {
         assert_eq!(s.max_ms, 2.0);
         assert_eq!((s.climb_m, s.descent_m), (80.0, 0.0));
     }
+}
+
+/// The coverage ([`mahere_tiles::coverage`]) as the device has it: the vault's copy at once, then the bucket's (`base/coverage.vsf`, as fresh as the bases at the edge) on a thread of its own, kept in the vault for the next start and for offline. Until either is read the cells are asked for as before.
+fn load_coverage(vault: Arc<FlatStorage>) -> Arc<mahere_engine::residency::CoverageSlot> {
+    use mahere_tiles::coverage::Coverage;
+    let slot = Arc::new(mahere_engine::residency::CoverageSlot::default());
+    let key = vault_key(&[name("coverage"), VsfType::u(mahere_engine::residency::CELL_EPOCH as usize, false)]);
+    let s = slot.clone();
+    let spawned = std::thread::Builder::new().name("the cells' coverage".into()).spawn(move || {
+        if let Some(c) = vault.read_device(&key).ok().flatten().and_then(|b| Coverage::decode(&b)) {
+            s.set(c);
+        }
+        let http = mahere_engine::residency::HttpStore::new(mahere_engine::residency::DEFAULT_CELLS_URL);
+        match http.fetch_path(&format!("base/coverage.vsf?e={}", mahere_engine::residency::CELL_EPOCH)) {
+            Some(b) => match Coverage::decode(&b) {
+                Some(c) => {
+                    eprintln!("cells: the coverage, {} roots, {} KB", c.roots(), b.len() >> 10);
+                    s.set(c);
+                    let _ = vault.write_device(&key, &b);
+                }
+                None => eprintln!("cells: the coverage from the bucket did not read; the cells asked for as before"),
+            },
+            None => eprintln!("cells: no coverage from the bucket (offline, or none published); the vault's copy if any"),
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("cells: the coverage's thread did not start ({e}); the cells asked for as before");
+    }
+    slot
 }

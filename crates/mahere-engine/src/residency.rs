@@ -1162,6 +1162,24 @@ pub struct TieredStore {
     /// Cells being fetched now, so a second asker (a layer fetched beside its base, then asked for by the fill) waits on the first fetch instead of making its own.
     inflight: std::sync::Mutex<FxHashSet<CellKey>>,
     landed: std::sync::Condvar,
+    /// Which published cells exist ([`mahere_tiles::coverage`]), and whether this store's cells are route bundles (keyed by their parent) rather than cells: a cell it says is not published is absent without asking the bucket.
+    cover: Option<(Arc<CoverageSlot>, bool)>,
+}
+
+/// The coverage as the device has it: none until it is read (from the vault, then the bucket), and the cells then asked for as before.
+#[derive(Default)]
+pub struct CoverageSlot(std::sync::RwLock<Option<Arc<mahere_tiles::coverage::Coverage>>>);
+
+impl CoverageSlot {
+    pub fn set(&self, c: mahere_tiles::coverage::Coverage) {
+        *self.0.write().unwrap() = Some(Arc::new(c));
+    }
+
+    /// Whether `key` is published as far as the coverage says: None when there is no coverage yet or the key is outside its depths.
+    fn says(&self, key: CellKey, route: bool) -> Option<bool> {
+        let c = self.0.read().unwrap().clone()?;
+        if route { c.route(key) } else { c.base(key) }
+    }
 }
 
 /// The copies waiting to be checked, those checked this session, and those found changed.
@@ -1215,7 +1233,13 @@ impl TieredStore {
                 }
             });
         }
-        TieredStore { cache, remote, missing: std::sync::Mutex::new(FxHashSet::default()), checks, inflight: Default::default(), landed: Default::default() }
+        TieredStore { cache, remote, missing: std::sync::Mutex::new(FxHashSet::default()), checks, inflight: Default::default(), landed: Default::default(), cover: None }
+    }
+
+    /// This store's cells (or, `route`, its route bundles) checked against the coverage before the bucket is asked for one.
+    pub fn with_coverage(mut self, slot: Arc<CoverageSlot>, route: bool) -> TieredStore {
+        self.cover = Some((slot, route));
+        self
     }
 
     /// Fetch from the bucket and keep it with its tag; a cell already being fetched is waited for and read from what that fetch kept (fetched again only if it failed).
@@ -1281,6 +1305,10 @@ impl CellStore for TieredStore {
             Fetch::Absent => {}
         }
         if self.missing.lock().unwrap().contains(&key) {
+            return Fetch::Absent;
+        }
+        // Not published, as the coverage says: absent without a 404 (Nick 2026-11-29: "The massive 404's are fucking annoying").
+        if self.cover.as_ref().is_some_and(|(c, route)| c.says(key, *route) == Some(false)) {
             return Fetch::Absent;
         }
         self.fetch_and_keep(key)
