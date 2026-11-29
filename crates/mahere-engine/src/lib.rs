@@ -1312,6 +1312,11 @@ impl MapCore {
         self.dirty = true;
     }
 
+    /// A frame drawn without planning the map again (a host folding its overlay, the marks and the panel, over the map it kept): what changed is on the screen, so the ticks stop asking for frames for it (2026-11-29: ferros's folds left the flag set, and every tick drew another, 60 a second).
+    pub fn drawn(&mut self) {
+        self.dirty = false;
+    }
+
     // ==================== PROGRESS ====================
 
     /// Integrate async-loaded cells. True if a redraw is due: cells arrived or the camera/sun/GPS changed since the last render.

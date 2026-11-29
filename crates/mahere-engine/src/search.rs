@@ -192,7 +192,8 @@ pub fn run(job: &SearchJob, cache: &mut NamesCache, tier: &dyn Fn(&Named) -> Opt
         let n = Named { kind: f.kind, rank: f.rank, name: String::new(), reference: String::new() };
         (f.fit, tier(&n).unwrap_or(u8::MAX))
     };
-    found.sort_by(|a, b| order(&a.0).cmp(&order(&b.0)).then(b.0.rank.cmp(&a.0.rank)).then(b.0.size_m.total_cmp(&a.0.size_m)));
+    // Among equals the nearest the screen's centre first (2026-11-29: a search for Taco Bell over a regional view offered one 900 km off first, the shops all of a rank, and Go routed there): a place's rank before its distance, a shop's distance before its size.
+    found.sort_by(|a, b| order(&a.0).cmp(&order(&b.0)).then(b.0.rank.cmp(&a.0.rank)).then(a.2.total_cmp(&b.2)).then(b.0.size_m.total_cmp(&a.0.size_m)));
     found.truncate(MAX_FOUND);
     eprintln!("search: {} cells under the screen (the finer than depth {} last), {read} read, {named} with names, {} places, {} ms{}", under.len(), job.depth + FINER_DEPTHS, found.len(), t.elapsed().as_millis(), if read < under.len() { ", the rest left for the time" } else { "" });
     found.into_iter().map(|e| e.0).collect()

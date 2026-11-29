@@ -570,6 +570,7 @@ impl GpuMap {
         let lay = self.lay.unwrap();
         let t0 = std::time::Instant::now();
         self.overlay(app, w, h, region);
+        app.map.drawn();
         let t1 = std::time::Instant::now();
         let bake = fluor::host::ferros::bake().map(|b| kernel::Bake { k: b.k, m: b.m, g: b.g });
         self.baked[region] = bake.is_some();
