@@ -41,6 +41,8 @@ pub struct TwoFinger {
     /// The ground each finger came down on, which `MapCore::hold_two` keeps under it.
     pub ga: (f64, f64),
     pub gb: (f64, f64),
+    /// The last updates' views and when, for the console at the lift (2026-11-29, "still jerky": whether the view jumps as a finger lifts).
+    pub recent: Vec<(Instant, Camera)>,
 }
 
 pub struct DeviceApp<G: MapGpu = NoGpu> {
@@ -689,6 +691,7 @@ impl<G: MapGpu> DeviceApp<G> {
             alpha0: (y1 - y0).atan2(x1 - x0),
             ga: self.map.cam.screen_to_geo(x0, y0, self.w, self.h),
             gb: self.map.cam.screen_to_geo(x1, y1, self.w, self.h),
+            recent: Vec::new(),
         });
         self.dragging = false;
     }
@@ -705,10 +708,25 @@ impl<G: MapGpu> DeviceApp<G> {
         self.map.rotate_view(alpha0 - alpha);
         // Each finger's ground held under it (2026-11-12: a turn about the camera point and the midpoint's ground put back left the fingers 5 pixels off theirs, a 45 degree twist a third of the screen from the view's centre at a region's scale; held, within a fiftieth of a pixel).
         self.map.hold_two(geo_mid, ga, gb, (x0, y0), (x1, y1), self.w, self.h);
+        if let Some(t) = &mut self.two {
+            if t.recent.len() == 4 {
+                t.recent.remove(0);
+            }
+            t.recent.push((Instant::now(), self.map.cam));
+        }
     }
 
     pub fn two_end(&mut self) {
-        if self.two.take().is_some() {
+        if let Some(t) = self.two.take() {
+            // The gesture's last moves on the console: each one's turn, zoom and the centre's shift, and the time since the one before; a jump at the lift shows as a big last move.
+            let (w, h) = (self.w, self.h);
+            let moves: Vec<String> = t.recent.windows(2).map(|p| {
+                let ((t0, a), (t1, b)) = (p[0], p[1]);
+                let (x, y) = a.geo_to_screen(b.lat(), b.lon(), w, h);
+                let (cx, cy) = Camera::centre(w, h);
+                format!("{:.2} deg, x{:.3}, {:.1} px after {} ms", (b.bearing() - a.bearing()).to_degrees(), b.ppd / a.ppd, (x - cx).hypot(y - cy), (t1 - t0).as_millis())
+            }).collect();
+            eprintln!("two fingers lifted: the last moves {}; {} ms since the last", moves.join("; "), t.recent.last().map_or(0, |l| l.0.elapsed().as_millis()));
             // Keep panning with whichever finger remains, re-anchored: past the tap's slop already, so it pans from where it is, not from where the first finger pressed before the pinch (2026-11-29: "two finger orientation upon release jerks around", the map thrown by the whole way back to that press).
             self.dragging = true;
             self.suppress_move = true;

@@ -38,7 +38,9 @@ pub(crate) struct Round {
     /// The page a released turn lands on, relative to the open one: -1, 0 or +1.
     settle: i32,
     /// Where a press on a page's body went down, for a swipe to measure from.
-    press: Option<(f32, f32)>,
+    pub(crate) press: Option<(f32, f32)>,
+    /// A press on a page's body waiting for its lift: a tap there when the finger lifts where it went down, nothing when it moved first (owner 2026-11-29: "Once the finger moves, the tap should cancel the menu item or whatever it was on. Only upon release should it trigger and only if it didn't move, otherwise swipe").
+    pub(crate) deferred: Option<(f32, f32)>,
     /// The press became a swipe: the body follows the finger and takes no taps.
     turning: bool,
     /// The tool bead's tools are out.
@@ -1083,6 +1085,10 @@ impl Panel {
 
     /// A move while pressed on a page's body: a sideways move turns the page (Some(true)); None leaves it to the page.
     pub(super) fn drag_round(&mut self, x: f32, y: f32) -> Option<bool> {
+        // A press waiting for its lift is let go once the finger moves (a third of the lettering's size, a finger's tremble kept).
+        if self.round.deferred.is_some_and(|(tx, ty)| (x - tx).hypot(y - ty) > self.font / 3.) {
+            self.round.deferred = None;
+        }
         let (px, py) = self.round.press?;
         if !self.open || self.stack.len() != 1 || self.page() == Page::Search {
             return None;

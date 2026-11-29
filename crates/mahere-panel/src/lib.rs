@@ -874,6 +874,8 @@ pub struct Panel {
     round: circle::Round,
     /// The loading ring's state (`set_loading`).
     load: Option<circle::LoadState>,
+    /// A deferred tap being played on the lift ([`Self::release`]): it acts, not defers again.
+    replaying: bool,
     /// The screen's centre past the finest map there is ([`Panel::set_past_data`]).
     past_data: bool,
     /// The Layers page scrolls between the orb and the footer (Nick 2026-10-11): how far, how far it can, a press on it (where it started, whether it has moved), and the band it scrolls in (top, bottom, where the footer starts).
@@ -1060,7 +1062,7 @@ impl Panel {
         let pills = Pills::new(hits + 1000);
         let interval = Slider::new(&mut hits, 0.0, 0.0, 10.0, 10.0, 0.0);
         let text_slider = Slider::new(&mut hits, 0.0, 0.0, 10.0, 10.0, text_pos(1.0));
-        Panel { fonts: None, font_cursor: Default::default(), open: false, dirty: true, ru: 1.0, stack: vec![Page::Layers], theme_rows: Vec::new(), edit_rows: Vec::new(), edit_scroll: 0.0, edit_extent: 0.0, press: None, sliders: Vec::new(), field_vals: [0.0; 4], held: None, edits: Vec::new(), hits, shown: vec![true; LAYERS.len()], group_open: GROUPS_OPEN, group_rows: Vec::new(), tree: Vec::new(), layer_open: None, field_open: None, theme_now: None, interval, interval_held: false, text_slider, text_pending: None, ru_request: None, label_scale: 1.0, touch: false, checks, text: TextRenderer::new(), buf: Vec::new(), w: 0, h: 0, font: 16.0, gear: (0.0, 0.0, 0.0), panel_w: 0.0, theme_row: (0.0, 0.0, 0.0), slider: (0.0, 0.0, 0.0), slider_held: false, cache_max: CACHE_MIN + 1, strip_close: None, notice: None, notice_btn: None, notice_tapped: false, clear_measure: false, area_rows: Vec::new(), area_acts: Vec::new(), areas: AreasView::default(), update_rows: Vec::new(), update_acts: Vec::new(), updates: UpdatesView::default(), host_orb: None, safe: None, page_gear: (0.0, 0.0, 0.0), round: circle::Round::default(), load: None, past_data: false, layers_scroll: 0.0, layers_extent: 0.0, layers_press: None, layers_band: (0.0, 0.0), orb_icon: fluor::host::icon::Icon::from_vsf_bytes(APP_ORB_VSF).ok(), orb_scaled: (0, Vec::new()), locate_btn: None, tool_btn: None, toolbox_open: false, tool_rows: Vec::new(), pills, auto_check, travel, toolbox, marker_choice, colour_of_track: false, theme_list, area_list, search_list, track_list, tracks: TracksView::default(), tracks_version: 0, track_rows: Vec::new(), track_acts: Vec::new(), copy_btns: Vec::new(), copied: None, query: String::new(), search_box: None, query_dirty: false, search_pending: false, found: Vec::new(), picked: None, search_act: None, search_rows: Vec::new(), search_acts: Vec::new(), search_field: None, route_pills: Vec::new(), swap: false, card_top: None }
+        Panel { fonts: None, font_cursor: Default::default(), open: false, dirty: true, ru: 1.0, stack: vec![Page::Layers], theme_rows: Vec::new(), edit_rows: Vec::new(), edit_scroll: 0.0, edit_extent: 0.0, press: None, sliders: Vec::new(), field_vals: [0.0; 4], held: None, edits: Vec::new(), hits, shown: vec![true; LAYERS.len()], group_open: GROUPS_OPEN, group_rows: Vec::new(), tree: Vec::new(), layer_open: None, field_open: None, theme_now: None, interval, interval_held: false, text_slider, text_pending: None, ru_request: None, label_scale: 1.0, touch: false, checks, text: TextRenderer::new(), buf: Vec::new(), w: 0, h: 0, font: 16.0, gear: (0.0, 0.0, 0.0), panel_w: 0.0, theme_row: (0.0, 0.0, 0.0), slider: (0.0, 0.0, 0.0), slider_held: false, cache_max: CACHE_MIN + 1, strip_close: None, notice: None, notice_btn: None, notice_tapped: false, clear_measure: false, area_rows: Vec::new(), area_acts: Vec::new(), areas: AreasView::default(), update_rows: Vec::new(), update_acts: Vec::new(), updates: UpdatesView::default(), host_orb: None, safe: None, page_gear: (0.0, 0.0, 0.0), round: circle::Round::default(), load: None, past_data: false, replaying: false, layers_scroll: 0.0, layers_extent: 0.0, layers_press: None, layers_band: (0.0, 0.0), orb_icon: fluor::host::icon::Icon::from_vsf_bytes(APP_ORB_VSF).ok(), orb_scaled: (0, Vec::new()), locate_btn: None, tool_btn: None, toolbox_open: false, tool_rows: Vec::new(), pills, auto_check, travel, toolbox, marker_choice, colour_of_track: false, theme_list, area_list, search_list, track_list, tracks: TracksView::default(), tracks_version: 0, track_rows: Vec::new(), track_acts: Vec::new(), copy_btns: Vec::new(), copied: None, query: String::new(), search_box: None, query_dirty: false, search_pending: false, found: Vec::new(), picked: None, search_act: None, search_rows: Vec::new(), search_acts: Vec::new(), search_field: None, route_pills: Vec::new(), swap: false, card_top: None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -1849,6 +1851,20 @@ impl Panel {
         if self.round_on() {
             if let Some(taken) = self.tap_round(x, y, ctl) {
                 return taken;
+            }
+            // A page's body acts when the finger lifts without having moved ([`Self::release`]); what a press must take at once (a slider's drag, the lists that wait for the lift themselves) takes it now.
+            let at_once = match self.page() {
+                Page::Layers | Page::Edit | Page::Field(_) => true,
+                Page::Device => self.on_cache_slider(x, y),
+                Page::Area(_) => self.sliders.first().is_some_and(|sl| {
+                    let b = sl.bbox();
+                    y >= b.y - b.h * 0.5 && y <= b.y + b.h * 1.5 && x >= b.x - self.font && x <= b.x + b.w + self.font
+                }),
+                _ => false,
+            };
+            if !at_once && !self.replaying {
+                self.round.deferred = Some((x, y));
+                return true;
             }
         }
         let inside = |r: (f32, f32, f32, f32)| x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3;
@@ -3030,6 +3046,12 @@ fn bytes_text(b: u64) -> String {
 }
 
 impl Panel {
+    /// Whether `(x, y)` is on the cache's slider, as [`Self::slider_press`] takes it.
+    fn on_cache_slider(&self, x: f32, y: f32) -> bool {
+        let (sx, sy, sw) = self.slider;
+        self.open && (y - sy).abs() <= self.font * 1.1 && x >= sx - self.font && x <= sx + sw + self.font
+    }
+
     /// A press on the slider track sets the budget and arms a drag; true if the press was on it.
     fn slider_press(&mut self, x: f32, y: f32, ctl: &mut Controls) -> bool {
         let (sx, sy, sw) = self.slider;
@@ -3142,9 +3164,19 @@ impl Panel {
 
     /// The finger lifted. A press on the Layers list that never moved opens or flips its row there; true when that changed something the host applies from `mask` and `ctl`.
     pub fn release(&mut self, mask: &mut LayerMask, ctl: &mut Controls) -> bool {
+        let deferred = self.round.deferred.take();
         // A swipe that turned a page ends here, nothing under it pressed.
         if self.round_on() && self.release_round() {
             return false;
+        }
+        // A press on a page's body that never moved: the tap, now that the finger has lifted.
+        if let Some((x, y)) = deferred.filter(|_| self.round_on()) {
+            self.replaying = true;
+            let (w, h) = (self.w, self.h);
+            let taken = self.tap(x, y, w, h, mask, ctl, &[]);
+            self.replaying = false;
+            self.round.press = None;
+            return taken;
         }
         self.slider_held = false;
         self.held = None;
