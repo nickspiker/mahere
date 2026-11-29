@@ -56,14 +56,19 @@ for r in "$RULE0" "$RULE1"; do
     [ "$(body "$res" | jq '.success')" = true ] || ok=1
 done
 
-# The cells' 404 an empty body (Nick 2026-11-29: "Cloudflare rule, yes"): the bucket answered a missing cell with Cloudflare's 27 KB HTML page, half of what a phone fetched where a bake has no finer cells (646 of 1081 fetches over Hainan on the Pro). A custom error rule in its own phase serves an empty 404 instead; the phone reads only the status.
+# The cells' 404 an empty body (Nick 2026-11-29: "Cloudflare rule, yes"): the bucket answered a missing cell with Cloudflare's 27 KB HTML page, half of what a phone fetched where a bake has no finer cells (646 of 1081 fetches over Hainan on the Pro). A custom error rule in its own phase serves the 404 with a body of one newline instead (Cloudflare refuses an empty one: "content or asset_name must be set"); the phone reads only the status.
 ERRORS="/zones/$ZONE/rulesets/phases/http_custom_errors/entrypoint"
-ERR_RULE=$(printf '{"description": "mahere cells: empty 404", "expression": "(%s and %s and http.response.code eq 404)", "action": "serve_error", "action_parameters": {"content": "", "content_type": "text/plain", "status_code": 404}, "enabled": true}' "$HOST" "$CELLS")
+ERR_RULE=$(printf '{"description": "mahere cells: empty 404", "expression": "(%s and %s and http.response.code eq 404)", "action": "serve_error", "action_parameters": {"content": "\\n", "content_type": "text/plain", "status_code": 404}, "enabled": true}' "$HOST" "$CELLS")
 got=$(call GET "$ERRORS")
 if [ "$(status "$got")" = 404 ]; then
     res=$(call PUT "$ERRORS" "{\"rules\": [$ERR_RULE]}")
-    echo "created the zone's custom error rules: $(status "$res") $(body "$res" | jq -r '"\(.success) \(.errors | tojson)"')"
-    [ "$(body "$res" | jq '.success')" = true ] || ok=1
+    if [ "$(body "$res" | jq '[.errors[]?.code] | index(50001) != null')" = true ]; then
+        # The zone's plan allows no custom error rules (the Free plan, 2026-11-29: "1 out of 0"): the cells' 404 stays Cloudflare's page, kept at the edge by the cache rules above.
+        echo "custom error rules: this zone's plan allows none, so the cells' 404 stays Cloudflare's page (kept at the edge)"
+    else
+        echo "created the zone's custom error rules: $(status "$res") $(body "$res" | jq -r '"\(.success) \(.errors | tojson)"')"
+        [ "$(body "$res" | jq '.success')" = true ] || ok=1
+    fi
 elif [ "$(body "$got" | jq '.success')" = true ]; then
     ERRSET=$(body "$got" | jq -r '.result.id')
     id=$(body "$got" | jq -r 'last(.result.rules[]? | select(.description == "mahere cells: empty 404") | .id) // empty')
