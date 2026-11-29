@@ -141,6 +141,10 @@ impl VaultCells {
         if let Some(b) = self.writes.find(&k) {
             return Fetch::Bytes(b);
         }
+        // Not in the index, not in the vault: absent here without asking the vault (2026-11-29: a cold 300 km route on ferros asked the vault for every cell it then fetched, beside the map's twenty loaders, and its reads waited seconds each while the network idled). A cell written and not yet in a saved index is in this one already (`touch`); one the index lost in a crash is fetched again.
+        if !self.index.lock().unwrap().entries.contains_key(&Self::ix(key, code)) {
+            return Fetch::Absent;
+        }
         match self.vault.read_device_bulk(&k) {
             Ok(Some(b)) => {
                 self.touch(key, code, b.len(), et_now());
