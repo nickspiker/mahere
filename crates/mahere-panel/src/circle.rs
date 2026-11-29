@@ -41,6 +41,8 @@ pub(crate) struct Round {
     pub(crate) press: Option<(f32, f32)>,
     /// A press on a page's body waiting for its lift: a tap there when the finger lifts where it went down, nothing when it moved first (owner 2026-11-29: "Once the finger moves, the tap should cancel the menu item or whatever it was on. Only upon release should it trigger and only if it didn't move, otherwise swipe").
     pub(crate) deferred: Option<(f32, f32)>,
+    /// A press on a name on the ring, waiting for its lift as [`Self::deferred`] does: where, and the page it turns to.
+    ring_tap: Option<(f32, f32, i32)>,
     /// The press became a swipe: the body follows the finger and takes no taps.
     turning: bool,
     /// The tool bead's tools are out.
@@ -1047,10 +1049,10 @@ impl Panel {
         if y < self.round.split {
             return Some(false);
         }
-        // A name on the ring turns to its page.
+        // A name on the ring turns to its page when the finger lifts there without having moved; a press there can start a swipe as the body's does (2026-11-29: a left swipe begun on the names turned a page on the press and swiped too, two pages drawn over each other).
         if let Some(&(_, _, _, k)) = self.round.ring_hits.iter().find(|&&(hx, hy, half, _)| (x - hx).abs() <= half && (y - hy).abs() <= self.font) {
-            self.round.settle = k;
-            self.dirty = true;
+            self.round.press = Some((x, y));
+            self.round.ring_tap = Some((x, y, k));
             return Some(true);
         }
         if y < self.round.body_top {
@@ -1089,6 +1091,9 @@ impl Panel {
         if self.round.deferred.is_some_and(|(tx, ty)| (x - tx).hypot(y - ty) > self.font / 3.) {
             self.round.deferred = None;
         }
+        if self.round.ring_tap.is_some_and(|(tx, ty, _)| (x - tx).hypot(y - ty) > self.font / 3.) {
+            self.round.ring_tap = None;
+        }
         let (px, py) = self.round.press?;
         if !self.open || self.stack.len() != 1 || self.page() == Page::Search {
             return None;
@@ -1125,6 +1130,12 @@ impl Panel {
     /// The finger lifted: a turn past a sixth of the width settles on the next page that way, a shorter one back where it was. True when a turn ended.
     pub(super) fn release_round(&mut self) -> bool {
         self.round.press = None;
+        // A name on the ring lifted from where it was pressed: its page.
+        if let Some((_, _, k)) = self.round.ring_tap.take().filter(|_| !self.round.turning && !self.round.scrolling) {
+            self.round.settle = k;
+            self.dirty = true;
+            return true;
+        }
         if self.round.scrolling {
             self.round.scrolling = false;
             return true;
