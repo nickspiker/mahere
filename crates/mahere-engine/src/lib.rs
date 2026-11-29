@@ -400,6 +400,8 @@ pub struct MapCore {
     pub track: Vec<(f64, f64)>,
     /// The route's line and the recorded track drawn with the marks, half this many pixels wide, for a host whose map draws neither (ferros's GPU map, whose lettering is its glyphs alone: 2026-11-28, "The route itself doesn't show"); None where the lettering's strokes draw them.
     pub marks_lines: Option<f32>,
+    /// The marks canvas being drawn front to back ([`Self::overlay_marks`]): strokes go under what is there.
+    marks_under: bool,
     pub track_rgba: [u8; 4],
     pub track_version: u64,
     pub pen_width: f32,
@@ -539,6 +541,7 @@ impl MapCore {
             marker_style: 0,
             track: Vec::new(),
             marks_lines: None,
+            marks_under: false,
             track_rgba: TRACK_RGBA,
             track_version: 0,
             pen_width: 6.0,
@@ -1991,17 +1994,20 @@ impl MapCore {
             }
         };
         self.ink = PixelBox::EMPTY;
-        if with_pin {
-            self.draw_gps(w, h);
-        }
-        self.draw_compass(w, h);
-        if with_ring {
-            self.draw_globe_ring(w, h);
-        }
+        // Front to back, each under what is drawn before it (the house's `under`): the pins, the route and the track, the globe's ring, the compass, the fix.
+        self.marks_under = true;
+        self.draw_pins(w, h);
         if let Some(half) = self.marks_lines {
             self.draw_lines(w, h, half);
         }
-        self.draw_pins(w, h);
+        if with_ring {
+            self.draw_globe_ring(w, h);
+        }
+        self.draw_compass(w, h);
+        if with_pin {
+            self.draw_gps(w, h);
+        }
+        self.marks_under = false;
         self.marks_at = Some((w, h, self.ink));
         (&self.canvas, cleared.union(self.ink))
     }
@@ -2016,29 +2022,37 @@ impl MapCore {
         &self.canvas
     }
 
-    /// A stroke into the canvas (`draw_segment`), its box added to the marks'.
+    /// The strokes the marks are drawn with now: under what is there while the marks canvas is drawn front to back ([`Self::overlay_marks`]), else over the frame (the CPU raster's).
+    fn stroke_fn(&self) -> StrokeFn {
+        if self.marks_under { under_segment } else { draw_segment }
+    }
+
+    /// A stroke into the canvas ([`Self::stroke_fn`]), its box added to the marks'.
     #[allow(clippy::too_many_arguments)]
     fn seg(&mut self, w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32, half_w: f32, rgb: [u8; 3]) {
-        let b = draw_segment(&mut self.canvas, w, h, x0, y0, x1, y1, half_w, rgb);
+        let b = (self.stroke_fn())(&mut self.canvas, w, h, x0, y0, x1, y1, half_w, rgb);
         self.ink = self.ink.union(b);
     }
 
     /// Seven-segment text into the canvas (`draw_seven_seg`), its box added to the marks'.
     #[allow(clippy::too_many_arguments)]
     fn seven(&mut self, w: usize, h: usize, text: &str, x: f32, y: f32, size: f32, rgb: [u8; 3]) {
-        let b = draw_seven_seg(&mut self.canvas, w, h, text, x, y, size, rgb);
+        let seg = self.stroke_fn();
+        let b = seven_seg_with(&mut self.canvas, w, h, text, x, y, size, rgb, seg);
         self.ink = self.ink.union(b);
     }
 
-    /// The route pins: the start green, the end and the destination red, the search's place blue, each a disc in a white ring.
-    /// The recorded track, then the route over it, as lines half `half` pixels wide in their own colours (the route the theme's, the lettering's route colour): a point less than half a pixel from the last drawn is passed over.
+    /// The route over its casing (the theme's route colours, the lettering's: a line half `half` pixels wide, its casing a little wider round it), then the recorded track under both, front to back: a point less than half a pixel from the last drawn is passed over.
     fn draw_lines(&mut self, w: usize, h: usize, half: f32) {
-        let route_rgb = self.themes.get(self.theme).map_or(theme::LABELS_LIGHT, |t| t.label)[theme::LABEL_ROUTE];
+        let palette = self.themes.get(self.theme).map_or(theme::LABELS_LIGHT, |t| t.label);
+        let (route, casing) = (palette[theme::LABEL_ROUTE], palette[theme::LABEL_ROUTE + 1]);
         let t = self.track_rgba;
-        let lines: [(Vec<(f64, f64)>, [u8; 3]); 2] = [(self.track.clone(), [t[0], t[1], t[2]]), (self.route.as_ref().map_or(Vec::new(), |r| r.pts.clone()), [route_rgb[0], route_rgb[1], route_rgb[2]])];
-        for (pts, rgb) in lines {
+        let way = self.route.as_ref().map_or(Vec::new(), |r| r.pts.clone());
+        // The casing as the lettering strokes it elsewhere: about seven sixteenths wider than the line.
+        let lines: [(&[(f64, f64)], [u8; 3], f32); 3] = [(&way, [route[0], route[1], route[2]], half), (&way, [casing[0], casing[1], casing[2]], half * (1. + 7. / 16.)), (&self.track.clone(), [t[0], t[1], t[2]], half)];
+        for (pts, rgb, half) in lines {
             let mut last: Option<(f32, f32)> = None;
-            for (lat, lon) in pts {
+            for &(lat, lon) in pts {
                 let (x, y) = self.cam.geo_to_screen(lat, lon, w, h);
                 let p = (x as f32, y as f32);
                 match last {
@@ -2051,14 +2065,15 @@ impl MapCore {
         }
     }
 
+    /// The route pins: the start green, the end and the destination red, the search's place blue, each a disc in a white ring, the disc first and the ring under it (front to back).
     fn draw_pins(&mut self, w: usize, h: usize) {
         let r = (w.min(h) as f32 / 70.0).max(9.0);
         for (at, colour) in [(self.found_at, [64u8, 156, 255]), (self.pin_a, [52, 168, 83]), (self.pin_b, [220, 60, 50]), (self.nav_to, [220, 60, 50])] {
             let Some((lat, lon)) = at else { continue };
             let (x, y) = self.cam.geo_to_screen(lat, lon, w, h);
             let (x, y) = (x as f32, y as f32);
-            self.seg(w, h, x, y, x, y, r, [255, 255, 255]);
             self.seg(w, h, x, y, x, y, r * 0.72, colour);
+            self.seg(w, h, x, y, x, y, r, [255, 255, 255]);
         }
     }
 
@@ -2419,7 +2434,8 @@ impl MapCore {
                 let cov = marker_coverage(x as f32 + 0.5 - m.x, y as f32 + 0.5 - m.y, &m, span);
                 if cov > 0.0 {
                     let i = y * w + x;
-                    self.canvas[i] = wrap_half(self.canvas[i], cov);
+                    // In the marks canvas, under what is in front: the grey the wrap makes over its black. On a frame, the wrap itself, so it shows on any ground.
+                    self.canvas[i] = if self.marks_under { under_rgb([128, 128, 128])(self.canvas[i], cov) } else { wrap_half(self.canvas[i], cov) };
                 }
             }
         }
@@ -2562,19 +2578,15 @@ pub struct GlobeRing {
     pub rgb: [u8; 3],
 }
 
-/// Anti-aliased stroke (screen-space overlay layer: GPS pin etc.); the box of pixels it may have touched (empty when it is off the canvas).
+/// Anti-aliased stroke laid over a frame ([`over_rgb`]); the box of pixels it may have touched (empty when it is off the canvas).
 #[allow(clippy::too_many_arguments)]
-pub fn draw_segment(
-    canvas: &mut [u32],
-    w: usize,
-    h: usize,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    half_w: f32,
-    rgb: [u8; 3],
-) -> PixelBox {
+pub fn draw_segment(canvas: &mut [u32], w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32, half_w: f32, rgb: [u8; 3]) -> PixelBox {
+    stroke(canvas, w, h, x0, y0, x1, y1, half_w, over_rgb(rgb))
+}
+
+/// An anti-aliased stroke's pixels, each given to `blend` with its coverage; the box of pixels it may have touched (empty when it is off the canvas).
+#[allow(clippy::too_many_arguments)]
+fn stroke(canvas: &mut [u32], w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32, half_w: f32, blend: impl Fn(u32, f32) -> u32) -> PixelBox {
     let pad = half_w + 1.0;
     let bx0 = (x0.min(x1) - pad).floor().max(0.) as usize;
     let by0 = (y0.min(y1) - pad).floor().max(0.) as usize;
@@ -2602,30 +2614,49 @@ pub fn draw_segment(
             let d = (ex * ex + ey * ey).sqrt();
             let cov = (half_w + 0.5 - d).clamp(0., 1.);
             if cov > 0. {
-                let bg = *pixel;
-                let lerp =
-                    |b: u32, f: u8| -> u32 { (b as f32 + (f as f32 - b as f32) * cov) as u32 };
-                *pixel = (lerp((bg >> 16) & 255, rgb[0]) << 16)
-                    | (lerp((bg >> 8) & 255, rgb[1]) << 8)
-                    | lerp(bg & 255, rgb[2]);
+                *pixel = blend(*pixel, cov);
             }
         }
     }
     PixelBox { x0: bx0, y0: by0, x1: bx1, y1: by1 }
 }
 
+/// [`draw_segment`] onto a frame: the stroke laid over what is there by its coverage (the CPU raster's strokes over its own map).
+fn over_rgb(rgb: [u8; 3]) -> impl Fn(u32, f32) -> u32 {
+    move |bg, cov| {
+        let lerp = |b: u32, f: u8| -> u32 { (b as f32 + (f as f32 - b as f32) * cov) as u32 };
+        (lerp((bg >> 16) & 255, rgb[0]) << 16) | (lerp((bg >> 8) & 255, rgb[1]) << 8) | lerp(bg & 255, rgb[2])
+    }
+}
+
+/// A mark under what the marks already hold, front to back (the house's `under`; 2026-11-29: the marks gained their opacity so a dark casing can lie under the route's line, "why can't we get the dark outline"): the canvas holds premultiplied gamma-2 colour and its opacity in the top byte, and what is in front leaves `1 − α` of the pixel for the mark. No channel passes its opacity, so none passes 255.
+fn under_rgb(rgb: [u8; 3]) -> impl Fn(u32, f32) -> u32 {
+    move |p, cov| {
+        let a = (p >> 24) as f32;
+        let k = cov * (255. - a) / 255.;
+        let add = |shift: u32, c: u8| (((p >> shift) & 255) as f32 + c as f32 * k).round() as u32;
+        ((a + 255. * k).round() as u32) << 24 | add(16, rgb[0]) << 16 | add(8, rgb[1]) << 8 | add(0, rgb[2])
+    }
+}
+
+/// [`draw_segment`] into a marks canvas, front to back: the stroke under what is there ([`under_rgb`]).
+#[allow(clippy::too_many_arguments)]
+pub fn under_segment(canvas: &mut [u32], w: usize, h: usize, x0: f32, y0: f32, x1: f32, y1: f32, half_w: f32, rgb: [u8; 3]) -> PixelBox {
+    stroke(canvas, w, h, x0, y0, x1, y1, half_w, under_rgb(rgb))
+}
+
 /// Seven-segment digits via strokes: field-readable numerals, zero font deps. The box of pixels its strokes may have touched.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_seven_seg(
-    canvas: &mut [u32],
-    w: usize,
-    h: usize,
-    text: &str,
-    x: f32,
-    y: f32,
-    size: f32,
-    rgb: [u8; 3],
-) -> PixelBox {
+pub fn draw_seven_seg(canvas: &mut [u32], w: usize, h: usize, text: &str, x: f32, y: f32, size: f32, rgb: [u8; 3]) -> PixelBox {
+    seven_seg_with(canvas, w, h, text, x, y, size, rgb, draw_segment)
+}
+
+/// The strokes a stroke at a time a mark is drawn with: laid over a frame, or under a marks canvas.
+type StrokeFn = fn(&mut [u32], usize, usize, f32, f32, f32, f32, f32, [u8; 3]) -> PixelBox;
+
+/// [`draw_seven_seg`] with its strokes made by `seg`.
+#[allow(clippy::too_many_arguments)]
+fn seven_seg_with(canvas: &mut [u32], w: usize, h: usize, text: &str, x: f32, y: f32, size: f32, rgb: [u8; 3], seg: StrokeFn) -> PixelBox {
     let mut touched = PixelBox::EMPTY;
     const GLYPHS: [u8; 10] = [
         0b0111111, 0b0000110, 0b1011011, 0b1001111, 0b1100110, 0b1101101, 0b1111101, 0b0000111,
@@ -2646,7 +2677,7 @@ pub fn draw_seven_seg(
         let (x0, x1) = (cx, cx + sw);
         let (y0, ym, y1) = (y - size, y - size * 0.5, y);
         if ch == 'z' {
-            touched = touched.union(draw_segment(canvas, w, h, x1, y0, x0, y1, hw, rgb));
+            touched = touched.union(seg(canvas, w, h, x1, y0, x0, y1, hw, rgb));
         }
         let lines = [
             (x0, y0, x1, y0),
@@ -2659,7 +2690,7 @@ pub fn draw_seven_seg(
         ];
         for (i, &(ax, ay, bx, by)) in lines.iter().enumerate() {
             if segs >> i & 1 == 1 {
-                touched = touched.union(draw_segment(canvas, w, h, ax, ay, bx, by, hw, rgb));
+                touched = touched.union(seg(canvas, w, h, ax, ay, bx, by, hw, rgb));
             }
         }
         cx += sw + size * 0.28;

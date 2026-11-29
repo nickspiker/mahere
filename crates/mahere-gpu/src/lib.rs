@@ -1119,7 +1119,8 @@ impl GpuMap {
             bytes[4 * i] = r;
             bytes[4 * i + 1] = g;
             bytes[4 * i + 2] = b;
-            bytes[4 * i + 3] = r.max(g).max(b);
+            // Its opacity its own when the marks carry it (the top byte), else its brightest channel.
+            bytes[4 * i + 3] = ((p >> 24) as u8).max(r).max(g).max(b);
         }
         self.set_overlay_rgba(device, queue, w, h, &bytes);
     }

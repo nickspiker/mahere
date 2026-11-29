@@ -1339,5 +1339,6 @@ impl<G: MapGpu> DeviceApp<G> {
             (fresh && l.empty > 0).then_some(mahere_panel::LoadState::NoFiner)
         };
         self.panel.set_loading(state);
+        self.panel.set_past_data(self.map.past_data());
     }
 }

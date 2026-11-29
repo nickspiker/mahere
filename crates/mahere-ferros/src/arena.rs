@@ -30,6 +30,8 @@ pub struct Layout {
     pub slots: usize,
     /// Each frame region's start, bytes: the same twice when there is one.
     pub regions: [usize; 2],
+    /// The map layer (`kernel::SLOT_LAYER`, 8 bytes a pixel: the map's working values kept between frames, so a frame that changes only the overlay folds it over them), after the regions; None where the block has no room for it beside the cells, or the output is not the surface.
+    pub layer_at: Option<usize>,
 }
 
 /// The least room the glyph atlas has in a region (`Layout::atlas_at`): half a MiB, 2^18 texels, about the lettering of a city at the 8a's text size (a Seattle view at 37 px, 2026-11-13: 535 glyphs, 272547 texels, the atlas's 896 KiB in the region's last MiB holding them with a third to spare).
@@ -60,7 +62,10 @@ impl Layout {
         } else {
             return None;
         };
-        Some(Layout { w, h, out, frame_at, code_at, atlas_at, atlas_rows, slots_at, slots: (bytes - slots_at) / SLOT, regions })
+        // The map layer after the regions when the block still leaves the globe's base cells their slots and two cells more: the frames that only fold the overlay over the map need it, and it is never worth a map drawn with holes.
+        let layer = round(8 * px);
+        let (slots_at, layer_at) = if out == kernel::Out::Surface && slots_at + layer + (GLOBE_SLOTS + MIN_SLOTS) * SLOT <= bytes { (slots_at + layer, Some(slots_at)) } else { (slots_at, None) };
+        Some(Layout { w, h, out, frame_at, code_at, atlas_at, atlas_rows, slots_at, slots: (bytes - slots_at) / SLOT, regions, layer_at })
     }
 
     /// Two frame regions: a frame can be planned while the GPU draws the last.
@@ -605,6 +610,7 @@ pub fn consts(luts: &FrameLuts, plan: &ViewPlan, lay: &Layout, region: usize, ov
         bake: None,
         letters: None,
         samples: 1,
+        layer: false,
     }
 }
 
@@ -627,7 +633,8 @@ pub fn overlay_sum(marks: &[u32], panel: Option<&[u32]>, w: usize, b: PixelBox, 
                 // The marks are drawn in gamma-2 bytes (255 white); the overlay is read as `g2t` codes, where 255 is the most the display puts out (owner 2026-11-27: "ffffff is infinity"), so they go thru fluor's table into `g2t` first.
                 let m = mahere_panel::Panel::g2t_of_gamma2(m);
                 let (mr, mg, mb) = ((m >> 16) & 255, (m >> 8) & 255, m & 255);
-                let ma = mr.max(mg).max(mb);
+                // Its opacity its own (the marks drawn front to back carry it in the top byte, so a dark casing is opaque), else its brightest channel (a mark drawn as a brightness alone).
+                let ma = (m >> 24).max(mr).max(mg).max(mb);
                 let (r, g, bl, a) = if p >> 24 == 0 { (0, 0, 0, 0) } else { mahere_panel::Panel::premul_pub(p) };
                 let keep = 255 - a as u32;
                 let ch = |c: u8, under: u32| c as u32 + under * keep / 255;

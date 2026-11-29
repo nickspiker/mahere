@@ -19,6 +19,8 @@ use valhall::ssa::{self, F, H, M, U};
 /// Uniform slots: 0 the frame the kernel writes, 1 the arena's start (every table, block, tile, cell and the overlay are word offsets from it).
 pub const SLOT_FRAME: u8 = 0;
 pub const SLOT_ARENA: u8 = 1;
+/// Uniform slot 2: the map layer (`arena::Layout::layer_at`), the map's working values kept between frames (owner 2026-11-29: "def layer it ... a stack of however many layers you want and update/smash as needed"): the full kernel writes it, the smash kernel ([`recording_smash`]) folds the overlay over it.
+pub const SLOT_LAYER: u8 = 2;
 
 /// Samples a side a still frame takes, averaged in light: three, nine a pixel, the other hosts' 3× (owner 2026-10-06: still frames anti-aliased at 3×, only pan, zoom and rotate drop to 1×). The nine copies of the map's branches need valhall's labels sized by the kernel (ferros 6ceb1c84; 64 held four copies).
 pub const STILL_SAMPLES: u32 = 3;
@@ -128,6 +130,8 @@ pub struct Consts {
     pub letters: Option<Letters>,
     /// Samples a pixel takes on each side, averaged in light: 3 (nine) for a still camera, 1 while it moves (owner 2026-10-06: still frames anti-aliased at 3× whatever the cost, only pan, zoom and rotate drop to 1×; 2026-11-27, ferros had only ever drawn 1×).
     pub samples: u32,
+    /// The map kept as a layer: written to `SLOT_LAYER` before the overlay is folded over it, and drawn whole, under an opaque overlay too (the overlay may be clear there by the next frame, which only folds).
+    pub layer: bool,
 }
 
 /// Where the frame's lettering is (`letters.rs`), word offsets in the arena: the tiles (a word each, `cols` a row), the letters' records, their lists and the glyph atlas; the halo's colour (in the kernel's output, as the letters' are) and its opacity.
@@ -296,6 +300,73 @@ fn g2t(l: F) -> U {
 }
 
 /// The kernel for a frame with these constants, compiled: invocation g draws pixel g.
+/// The overlay in front (its word `o`: premultiplied g2t codes with their opacity), its codes as working values (fluor's table in the region's tables), what it leaves of `v` under it: front to back, `under`. Where it is clear (its codes 0, premultiplied) `v` is all there is, and the table is not read.
+fn over(region: u32, o: U, v: [F; 3]) -> [F; 3] {
+    let code_tab = pu(region + (CODE_TAB / 4) as u32);
+    ssa::when((o >> 24).ne(U::splat(0)), v, || {
+        let keep = F::from_u32(U::splat(255) - (o >> 24)) * (1. / 255.);
+        let tab = |k: u32| wordf(code_tab + ((o >> (8 * k)) & U::splat(255)));
+        let mut out = v;
+        for (k, x) in out.iter_mut().enumerate() {
+            *x = x.mul_add(keep, tab(k as u32)).min(F::splat(65535.));
+        }
+        out
+    })
+}
+
+/// The bake, last (ferros COMPOSITOR.md "Baked"): the light rolled off as the display's, tanh²(k·v) with tanh s = 1 − 2 / (1 + e^2s) on the special function unit (as `g2t`), the panel's matrix, its code p^g = 2^(g · log₂ p), Q16 of the top code 65472. WHY the max: a channel's light at or under 0 (a colour past the panel's primaries on that channel) has no logarithm, and the special function unit's answer for it is not a promise; at 2^-60 its code is 0 all the same. WHY the min: a code past 65535 would carry into the next channel's bits (a light past the panel's peak, VSF red on the panel's red), the top as the display's own bake holds it.
+fn bake(b: &Bake, v: [F; 3]) -> [F; 3] {
+    let k = pf(b.k * (1. / 16384.));
+    let l = v.map(|x| {
+        let e = (x * k * (2. * core::f32::consts::LOG2_E)).exp2_hw();
+        let t = F::splat(1.) - F::splat(2.) * (e + 1.).rcp();
+        t * t
+    });
+    let (m, g) = (b.m.map(pf3), pf(b.g));
+    core::array::from_fn(|r| {
+        let p = l[0].mul_add(m[r][0], l[1].mul_add(m[r][1], l[2] * m[r][2]));
+        ((p.max(F::splat(1. / (1u64 << 60) as f32)).log2_hw() * g).exp2_hw() * 65472.).min(F::splat(65535.))
+    })
+}
+
+/// What a fold of the layer stack needs: the screen's width, the overlay (whether there is one, where), the frame region whose tables hold the code table, the bake.
+#[derive(Clone, Copy, Debug)]
+pub struct Smash {
+    pub w: u32,
+    pub overlay: bool,
+    pub overlay_at: u32,
+    pub region: u32,
+    pub bake: Option<Bake>,
+}
+
+/// [`recording_smash`] compiled, for the host's tests.
+#[cfg(test)]
+pub fn record_smash_for_tests(s: &Smash) -> ssa::Compiled {
+    recording_smash(s).compile()
+}
+
+/// The layer stack folded into the surface, front to back with `under` (owner 2026-11-29: "Should be a way to make a stack of however many layers you want and update/smash as needed"): the overlay (the panel and the marks) over the map kept in `SLOT_LAYER` by the last full frame, then the bake; nothing of the map computed again. What a press on the panel or a mark moving costs, where the full kernel at nine samples a pixel was about 80 ms on the Pro.
+pub fn recording_smash(s: &Smash) -> ssa::Recording {
+    ssa::begin();
+    ssa::reserve(3);
+    ssa::uniform_slots(64);
+    let i = ssa::gid();
+    let lo = ssa::load(SLOT_LAYER, i, 3, 0);
+    let hi = ssa::load(SLOT_LAYER, i, 3, 4);
+    let mut v = [F::from_u32(lo & U::splat(0xFFFF)), F::from_u32(lo >> 16), F::from_u32(hi & U::splat(0xFFFF))];
+    if s.overlay {
+        let o = word(pu(s.overlay_at) + i);
+        v = over(s.region, o, v);
+    }
+    if let Some(b) = &s.bake {
+        v = bake(b, v);
+    }
+    let q = |x: F| x.to_u32();
+    ssa::store_at(SLOT_FRAME, i, 3, 0, q(v[0]) | q(v[1]) << 16);
+    ssa::store_at(SLOT_FRAME, i, 3, 4, q(v[2]));
+    ssa::finish()
+}
+
 pub fn record(c: &Consts) -> ssa::Compiled {
     recording(c).compile()
 }
@@ -303,7 +374,7 @@ pub fn record(c: &Consts) -> ssa::Compiled {
 /// The kernel for a frame with these constants, recorded and not compiled: its key says its structure, its params this frame's values (gpu.rs compiles each structure once).
 pub fn recording(c: &Consts) -> ssa::Recording {
     ssa::begin();
-    ssa::reserve(2);
+    ssa::reserve(3);
     ssa::uniform_slots(64);
     let i = ssa::gid();
     let (x, y) = column_row(F::from_u32(i), c.w);
@@ -312,12 +383,12 @@ pub fn recording(c: &Consts) -> ssa::Recording {
     let disk = [pf(c.disk[0]), pf(c.disk[1]), pf(1. / c.disk[2])];
     // The overlay's word, read first: where it is opaque (the panel) nothing behind it is read.
     let o = c.overlay.then(|| word(pu(c.overlay_at) + i));
-    // Where the map shows: on the disk where its limb is on the screen, and not under an opaque overlay. Elsewhere the whole map is branched over (off the globe it is the background).
+    // Where the map shows: on the disk where its limb is on the screen, and not under an opaque overlay. Elsewhere the whole map is branched over (off the globe it is the background). A map kept as a layer is drawn under the overlay too: the next frames fold whatever overlay they have over it.
     let on = c.limb.then(|| {
         let (dx, dy) = (sx - disk[0], sy - disk[1]);
         pf(c.disk[2] * c.disk[2]).ge(dx.mul_add(dx, dy * dy))
     });
-    let seen = o.map(|o| (o >> 24).ne(U::splat(255)));
+    let seen = o.filter(|_| !c.layer).map(|o| (o >> 24).ne(U::splat(255)));
     let need = match (on, seen) {
         (Some(a), Some(b)) => a & b,
         (Some(a), None) | (None, Some(a)) => a,
@@ -383,34 +454,18 @@ pub fn recording(c: &Consts) -> ssa::Recording {
                 out
             });
         }
+        let q = |x: F| x.to_u32();
+        if c.layer {
+            // The map kept: its working values with its lettering and ring, before any overlay, for the frames that only fold the overlay over it.
+            ssa::store_at(SLOT_LAYER, i, 3, 0, q(v[0]) | q(v[1]) << 16);
+            ssa::store_at(SLOT_LAYER, i, 3, 4, q(v[2]));
+        }
         if let Some(o) = o {
-            // The overlay in front, its premultiplied g2t codes as working values (fluor's table), what it leaves of the map under it: front to back, `under`. Where it is clear (its codes 0, premultiplied) the map is all there is, and the table is not read.
-            let code_tab = pu(c.region + (CODE_TAB / 4) as u32);
-            v = ssa::when((o >> 24).ne(U::splat(0)), v, || {
-                let keep = F::from_u32(U::splat(255) - (o >> 24)) * (1. / 255.);
-                let tab = |k: u32| wordf(code_tab + ((o >> (8 * k)) & U::splat(255)));
-                let mut out = v;
-                for (k, x) in out.iter_mut().enumerate() {
-                    *x = x.mul_add(keep, tab(k as u32)).min(F::splat(65535.));
-                }
-                out
-            });
+            v = over(c.region, o, v);
         }
         if let Some(b) = &c.bake {
-            // The bake, last (ferros COMPOSITOR.md "Baked"): the light rolled off as the display's, tanh²(k·v) with tanh s = 1 − 2 / (1 + e^2s) on the special function unit (as `g2t`), the panel's matrix, its code p^g = 2^(g · log₂ p), Q16 of the top code 65472. WHY the max: a channel's light at or under 0 (a colour past the panel's primaries on that channel) has no logarithm, and the special function unit's answer for it is not a promise; at 2^-60 its code is 0 all the same. WHY the min: a code past 65535 would carry into the next channel's bits (a light past the panel's peak, VSF red on the panel's red), the top as the display's own bake holds it.
-            let k = pf(b.k * (1. / 16384.));
-            let l = v.map(|x| {
-                let e = (x * k * (2. * core::f32::consts::LOG2_E)).exp2_hw();
-                let t = F::splat(1.) - F::splat(2.) * (e + 1.).rcp();
-                t * t
-            });
-            let (m, g) = (b.m.map(pf3), pf(b.g));
-            v = core::array::from_fn(|r| {
-                let p = l[0].mul_add(m[r][0], l[1].mul_add(m[r][1], l[2] * m[r][2]));
-                ((p.max(F::splat(1. / (1u64 << 60) as f32)).log2_hw() * g).exp2_hw() * 65472.).min(F::splat(65535.))
-            });
+            v = bake(b, v);
         }
-        let q = |x: F| x.to_u32();
         ssa::store_at(SLOT_FRAME, i, 3, 0, q(v[0]) | q(v[1]) << 16);
         ssa::store_at(SLOT_FRAME, i, 3, 4, q(v[2]));
         return ssa::finish();

@@ -57,8 +57,8 @@ pub const LABEL_NAMES: [&str; 11] = ["Places", "Summits", "Water names", "Roads"
 /// The lettering palette's slot for the route's line (the next, its casing).
 pub const LABEL_ROUTE: usize = 9;
 
-/// Labels on a light ground: dark letters on a paper halo.
-pub const LABELS_LIGHT: [[u8; 4]; 11] = [[30, 30, 34, 255], [90, 54, 26, 255], [26, 82, 134, 255], [44, 44, 48, 255], [116, 42, 24, 255], [42, 92, 44, 255], [46, 94, 48, 255], [70, 70, 76, 255], [242, 240, 232, 210], [30, 110, 240, 255], [255, 255, 255, 255]];
+/// Labels on a light ground: dark letters on a paper halo; the route blue in a dark casing (owner 2026-11-29: "the dark outline around our blue route line"; white until then).
+pub const LABELS_LIGHT: [[u8; 4]; 11] = [[30, 30, 34, 255], [90, 54, 26, 255], [26, 82, 134, 255], [44, 44, 48, 255], [116, 42, 24, 255], [42, 92, 44, 255], [46, 94, 48, 255], [70, 70, 76, 255], [242, 240, 232, 210], [30, 110, 240, 255], [16, 22, 36, 255]];
 
 /// Labels on a dark ground: light letters on a dark halo.
 pub const LABELS_DARK: [[u8; 4]; 11] = [[238, 238, 234, 255], [232, 200, 160, 255], [142, 196, 240, 255], [230, 230, 230, 255], [240, 160, 128, 255], [158, 214, 154, 255], [168, 216, 160, 255], [208, 208, 216, 255], [16, 20, 24, 200], [74, 154, 255, 255], [10, 14, 20, 255]];

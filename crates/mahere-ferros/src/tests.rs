@@ -118,7 +118,8 @@ fn both(cam: &Camera, pool: &mut Pool, mask: LayerMask, w: usize, h: usize, out:
     bytes.resize(BYTES + 8 * (w * h).next_multiple_of(16), 0);
     let mut mem = Memory { base: VA, bytes };
     let frame = if out == kernel::Out::Surface { VA + BYTES as u64 } else { VA + lay.frame_at as u64 };
-    let mut uniforms = vec![frame, VA];
+    // The map layer's slot: unread here (these frames keep no layer).
+    let mut uniforms = vec![frame, VA, VA];
     uniforms.extend_from_slice(&k.consts);
     let issued = run_frame(&k, &uniforms, w * h, &mut mem);
     println!("issued: {issued:.1} instructions a warp of {} words", k.words.len());
@@ -322,10 +323,12 @@ fn the_kernel_draws_what_the_cpu_draws_where_faces_meet() {
 /// The kernel's words over the arena `words`, its working values a pixel (`Out::Surface`).
 fn surface(k: &valhall::ssa::Compiled, words: &[u32], w: usize, h: usize) -> Vec<[u32; 3]> {
     let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    bytes.resize(BYTES + 8 * (w * h).next_multiple_of(16), 0);
+    // The frame, then the map layer (`kernel::SLOT_LAYER`) after it.
+    let px = (w * h).next_multiple_of(16);
+    bytes.resize(BYTES + 16 * px, 0);
     let mut mem = Memory { base: VA, bytes };
     let frame = VA + BYTES as u64;
-    let mut uniforms = vec![frame, VA];
+    let mut uniforms = vec![frame, VA, frame + 8 * px as u64];
     uniforms.extend_from_slice(&k.consts);
     let issued = run_frame(k, &uniforms, w * h, &mut mem);
     println!("surface: {} words, {issued:.1} issued a warp", k.words.len());
@@ -597,9 +600,10 @@ fn a_planned_cell_is_in_the_pool_when_its_frame_is_written() {
 fn a_small_block_lays_out_one_region_or_none() {
     let out = kernel::Out::Surface;
     let two = Layout::new(1080, 2400, 128 << 20, out).unwrap();
-    assert!(two.two() && two.regions == [0, 12 << 20] && two.slots == 104, "{two:?}");
+    // The map layer (20 MiB at 1080 x 2400) after the two regions where it leaves the globe its slots: 84 of the 104.
+    assert!(two.two() && two.regions == [0, 12 << 20] && two.layer_at == Some(24 << 20) && two.slots == 84, "{two:?}");
     let half = Layout::new(1080, 2400, 64 << 20, out).unwrap();
-    assert!(half.two() && half.slots == 40, "{half:?}");
+    assert!(half.two() && half.slots == 40 && half.layer_at.is_none(), "{half:?}");
     let one = Layout::new(1080, 2400, 32 << 20, out).unwrap();
     assert!(!one.two() && one.regions == [0, 0] && one.slots_at == 12 << 20 && one.slots == arena::GLOBE_SLOTS, "{one:?}");
     let pro = Layout::new(1344, 2992, 32 << 20, out).unwrap();
@@ -1106,4 +1110,65 @@ fn a_terrain_hole_is_drawn_from_the_coarser_cell() {
             assert_ne!(got, 0xFFFF);
         }
     }
+}
+
+/// The layer stack (owner 2026-11-29: "def layer it"): a full frame that keeps the map as its layer draws what it draws without one, and a fold of an overlay over the kept map (`kernel::recording_smash`) draws what a full frame with that overlay draws, pixel for pixel; a second overlay folded over the same layer, the same again.
+#[test]
+fn the_overlay_folded_over_the_kept_map_draws_the_full_frame() {
+    use mahere_engine::{PixelBox, draw_segment};
+    let (w, h) = (160usize, 120usize);
+    let cam = Camera::new(10.0, 30.0, 0.5, 0.0);
+    let mut pool = Pool::default();
+    let d = select_depth(cam.ppd, 0, 14);
+    let plan = plan_view(w, h, &cam, &pool, d, d);
+    let luts = luts(&plan, &cam, LayerMask::default());
+    let lay = Layout::new(w, h, BYTES, kernel::Out::Surface).unwrap();
+    let mut words = vec![0u32; BYTES / 4];
+    arena::view(&mut Slots::new(lay.slots), &mut pool, &plan, &lay, 0, &mut words).unwrap();
+    arena::tables(&luts, &plan, true, &lay, 0, &mut words);
+    // Two overlays: a mark across the globe, then one across its limb and the background.
+    let overlay = |words: &mut Vec<u32>, a: (f32, f32), b: (f32, f32)| {
+        let mut marks = vec![0u32; w * h];
+        let bx = draw_segment(&mut marks, w, h, a.0, a.1, b.0, b.1, 6., [40, 180, 230]);
+        let o = &mut words[kernel::OVERLAY / 4..kernel::OVERLAY / 4 + w * h];
+        o.fill(0);
+        arena::overlay_sum(&marks, None, w, bx.union(PixelBox::screen(w, h)), o);
+    };
+    let px = (w * h).next_multiple_of(16);
+    let full = arena::consts(&luts, &plan, &lay, 0, true, None);
+    let smash = kernel::Smash { w: w as u32, overlay: true, overlay_at: full.overlay_at, region: full.region, bake: None };
+    // One memory: the arena, the frame, the layer; a frame read out after each run.
+    let run_on = |k: &valhall::ssa::Compiled, mem: &mut Memory| -> Vec<[u32; 3]> {
+        let frame = VA + BYTES as u64;
+        let mut uniforms = vec![frame, VA, frame + 8 * px as u64];
+        uniforms.extend_from_slice(&k.consts);
+        run_frame(k, &uniforms, w * h, mem);
+        (0..w * h).map(|i| {
+            let (lo, hi) = (mem.read32(frame + 8 * i as u64), mem.read32(frame + 8 * i as u64 + 4));
+            [lo & 0xFFFF, lo >> 16, hi & 0xFFFF]
+        }).collect()
+    };
+    let memory = |words: &Vec<u32>| {
+        let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        bytes.resize(BYTES + 16 * px, 0);
+        Memory { base: VA, bytes }
+    };
+    let mut first = words.clone();
+    overlay(&mut first, (10., 60.), (150., 60.));
+    let plain = surface(&kernel::record(&full), &first, w, h);
+    let mut mem = memory(&first);
+    let kept = run_on(&kernel::record(&kernel::Consts { layer: true, ..full }), &mut mem);
+    assert!(kept == plain, "keeping the layer changed the frame");
+    let folded = run_on(&kernel::record_smash_for_tests(&smash), &mut mem);
+    assert!(folded == plain, "the fold over the kept map is not the full frame");
+    // Another overlay into the same memory, folded over the same layer.
+    let mut second = words.clone();
+    overlay(&mut second, (80., 2.), (80., 118.));
+    let at = (VA + kernel::OVERLAY as u64) - VA;
+    for (i, wd) in second[kernel::OVERLAY / 4..kernel::OVERLAY / 4 + w * h].iter().enumerate() {
+        mem.bytes[at as usize + 4 * i..at as usize + 4 * i + 4].copy_from_slice(&wd.to_le_bytes());
+    }
+    let again = run_on(&kernel::record_smash_for_tests(&smash), &mut mem);
+    assert!(again == surface(&kernel::record(&full), &second, w, h), "a second overlay folded over the kept map is not its full frame");
+    assert!(again != plain, "the second overlay changed nothing");
 }

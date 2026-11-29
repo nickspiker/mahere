@@ -1266,6 +1266,14 @@ impl Panel {
         }
     }
 
+    /// Whether the screen's centre is past the finest map there is (the map's `past_data`): the loading ring is blue then, not white (owner 2026-11-29: "do we change the ring colour or anything to indicate we zoomed past max at the center of the screen?").
+    pub fn set_past_data(&mut self, past: bool) {
+        if self.past_data != past {
+            self.past_data = past;
+            self.dirty = true;
+        }
+    }
+
     /// The loading ring (owner 2026-11-27: "no animations and do a black/white stroke around the mahere orb. Black when not loaded, then filling with white like a clock around the disk ... change the colour depending on network conditions"): a stroke round the orb's edge, black, filled with white clockwise from the top by the share of the view's cells in, white all round when they are; amber filling and the reason under the beads when they have stopped coming, "No finer map here" there for a moment after a wait where the view has nothing finer. Drawn as the state is, nothing easing.
     pub(super) fn paint_loading(&mut self, canvas: &mut Canvas) {
         if self.host_orb.is_some() {
@@ -1274,9 +1282,9 @@ impl Panel {
         let (gx, gy, gr) = self.gear;
         let font = self.font;
         let (f, fill) = match &self.load {
-            Some(LoadState::Loading(f)) => (*f, WHITE),
+            Some(LoadState::Loading(f)) => (*f, if self.past_data { PAST } else { WHITE }),
             Some(LoadState::Stalled(f, _)) => (*f, STALLED),
-            Some(LoadState::NoFiner) | None => (1., WHITE),
+            Some(LoadState::NoFiner) | None => (1., if self.past_data { PAST } else { WHITE }),
         };
         let words = match &self.load {
             Some(LoadState::Stalled(_, why)) => Some(why.clone()),
@@ -1342,6 +1350,8 @@ fn pie(canvas: &mut Canvas, x: f32, y: f32, inner: f32, r: f32, f: f32, fill: u3
 
 /// The loading ring's white and black: the white a stop under the panel's white (owner 2026-11-28: "a bit bright, let's go 1 stop darker"), half its light, 0xFF times the square root of a half in gamma-2 bytes.
 const WHITE: u32 = ink(0xB4_B4_B4, 255);
+/// The ring past the finest map: a blue a stop under white's level, unlike the network's amber.
+const PAST: u32 = ink(0x50_8C_D8, 255);
 const BLACK: u32 = ink(0x00_00_00, 255);
 
 impl Panel {
