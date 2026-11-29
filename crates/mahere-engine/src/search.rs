@@ -11,7 +11,7 @@ use crate::{Camera, MapCore};
 /// Results kept, best first.
 pub const MAX_FOUND: usize = 60;
 
-/// Depths finer than the map letters at that a search still reads: what the view shows and a little more (a shop the lettering leaves out), not every finer cell the device keeps under it (ferros 2026-11-27: a search of a view over thousands of kept cells never came back).
+/// Depths finer than the map letters at that a search reads first, coarsest first: what the view shows and a little more; the finer cells after, the middle first, as long as [`BUDGET_MS`] lasts (ferros 2026-11-27: a search of a view over thousands of kept cells never came back, read finest and all).
 const FINER_DEPTHS: u8 = 3;
 
 /// How long a search reads cells before it answers with what it found, milliseconds: the coarsest and the middlemost first, so what is cut is the finest at the edges.
@@ -109,7 +109,7 @@ pub fn run(job: &SearchJob, cache: &mut NamesCache, tier: &dyn Fn(&Named) -> Opt
     let (cx, cy) = Camera::centre(job.w, job.h);
     // Merged by (kind, name, reference): the best fit, the position and size at the finest depth seen (a coarse texel is hundreds of metres wide: a trailhead placed from a depth-5 cell stood a kilometre from where the map letters it), nearest the centre among that depth's.
     let mut found: Vec<(Found, u8, f64)> = Vec::new();
-    // The kept cells under the screen to a few depths past the lettering's, coarsest first and the middle first within a depth.
+    // The kept cells under the screen: to a few depths past the lettering's, coarsest first and the middle first within a depth (the places the view shows, first); then the finer ones, the middle first whatever their depth, as long as the time lasts (2026-11-29: a Taco Bell in view went unfound, the businesses kept only from depth 13 and the search stopping three depths past a regional view's lettering).
     let t = std::time::Instant::now();
     let centre_of = |k: CellKey| {
         let c = k.corners();
@@ -117,7 +117,8 @@ pub fn run(job: &SearchJob, cache: &mut NamesCache, tier: &dyn Fn(&Named) -> Opt
         let (x, y) = job.cam.geo_to_screen(lat, lon, job.w, job.h);
         (x - cx).powi(2) + (y - cy).powi(2)
     };
-    let mut under: Vec<(u8, f64, CellKey)> = job.cached.iter().filter(|k| k.depth <= job.depth + FINER_DEPTHS && meets(&job.cam, job.w, job.h, **k)).map(|&k| (k.depth, centre_of(k), k)).collect();
+    let near = job.depth + FINER_DEPTHS;
+    let mut under: Vec<(u8, f64, CellKey)> = job.cached.iter().filter(|k| meets(&job.cam, job.w, job.h, **k)).map(|&k| (if k.depth <= near { k.depth } else { near + 1 }, centre_of(k), k)).collect();
     under.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     // How many of those were read and had names to read, and whether the time ran out first (on the console with the search).
     let (mut read, mut named) = (0usize, 0usize);
@@ -193,7 +194,7 @@ pub fn run(job: &SearchJob, cache: &mut NamesCache, tier: &dyn Fn(&Named) -> Opt
     };
     found.sort_by(|a, b| order(&a.0).cmp(&order(&b.0)).then(b.0.rank.cmp(&a.0.rank)).then(b.0.size_m.total_cmp(&a.0.size_m)));
     found.truncate(MAX_FOUND);
-    eprintln!("search: {} cells under the screen to depth {}, {read} read, {named} with names, {} places, {} ms{}", under.len(), job.depth + FINER_DEPTHS, found.len(), t.elapsed().as_millis(), if read < under.len() { ", the rest left for the time" } else { "" });
+    eprintln!("search: {} cells under the screen (the finer than depth {} last), {read} read, {named} with names, {} places, {} ms{}", under.len(), job.depth + FINER_DEPTHS, found.len(), t.elapsed().as_millis(), if read < under.len() { ", the rest left for the time" } else { "" });
     found.into_iter().map(|e| e.0).collect()
 }
 

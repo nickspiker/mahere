@@ -307,7 +307,7 @@ impl GpuMap {
         // The pins, the tapped point, the route: a frame waiting from before a tap is not shown as it is (2026-11-27: a tap showed only once the map moved).
         map.marks_state().hash(&mut hs);
         // The panel asking to be painted again: a frame waiting is not drawn as it is, its overlay predates the change.
-        app.panel_changed.hash(&mut hs);
+        app.panel_gen.hash(&mut hs);
         // A layout of the place names landed: the frame waiting has the last one's.
         app.labeller.landed().hash(&mut hs);
         // The view's place in the frame: the display's safe area moves it (`App::on_safe_area`).
