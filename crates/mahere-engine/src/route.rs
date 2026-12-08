@@ -642,78 +642,121 @@ impl T {
     }
 }
 
-/// Where a snapped trixel stands in the graph: on a node (that node, no distance), or in a corridor with the texel edges to each of its two nodes along the corridor's trixels.
+/// Where a snapped trixel stands in the graph: on a node (that node, no distance), or in a corridor with the texel edges along its run to each node the run touches ([`End`]).
 enum Stand {
     At(Node),
-    Between { cor: u16, a: Node, b: Node, to_a: f64, to_b: f64 },
+    Between { cor: u16, ends: Vec<End> },
 }
 
-/// One corridor's trixels with their distances along it to its two nodes, texel edges, sorted by trixel: a walk from each node through the corridor's own trixels and its two nodes' (as [`trace`] walks for one trixel).
-fn corridor_places(cell: &RouteCell, cor: u16) -> Vec<(u32, f32, f32)> {
+/// A node a corridor stand reaches along the corridor's run: the texel edges to it, and whether it lies toward the corridor's b (its one-way direction is a to b or b to a).
+/// A plain corridor has its two; a hub (one run of trixels touching several nodes) has every node it touches, so a stand goes on to the nearest junction, not only to the two its first corridor names (2026-12-08: a pin on Vashon Highway, a hub of eight junctions, stood between nodes 440 m on and 490 m back; the route drove past it to the far one and back, with a junction 60 m short of it).
+struct End {
+    n: Node,
+    d: f64,
+    toward_b: bool,
+}
+
+impl End {
+    /// A stand may go on to this node: a one-way corridor taken only its own way.
+    fn may_go(&self, c: &mahere_tiles::route::Corridor, keep: bool) -> bool {
+        !keep || c.dir == 0 || (c.dir == 1) == self.toward_b
+    }
+
+    /// A stand may be come to from this node.
+    fn may_come(&self, c: &mahere_tiles::route::Corridor, keep: bool) -> bool {
+        !keep || c.dir == 0 || (c.dir == 2) == self.toward_b
+    }
+}
+
+/// One corridor's run with each trixel's distance along it to each node it touches, texel edges, sorted by trixel ([`mahere_tiles::route::CorridorPlaces`]): a walk from the corridor's a through the run finds the run and the nodes beside it, then a walk from each of those nodes through the run and the node's own trixels (as [`trace`] walks for one trixel). Another node's trixels block a walk.
+fn corridor_places(cell: &RouteCell, cor: u16) -> mahere_tiles::route::CorridorPlaces {
     let c = cell.corridors[cor as usize - 1];
-    PLACES.with(|scratch| {
-        let mut s = scratch.borrow_mut();
-        let Places { generation, stamp, dist } = &mut *s;
-        if stamp[0].is_empty() {
-            for k in 0..2 {
-                stamp[k] = vec![0; mahere_tiles::TRI];
-                dist[k] = vec![0.; mahere_tiles::TRI];
-            }
+    // A walk from one node's trixels through the run, each trixel's distance in the scratch's `dist`, stamped with the walk's generation (a trixel stamped otherwise is unreached); the trixels reached, and the other nodes beside them in `touched`.
+    let walk = |s: &mut Places, from: u32, touched: &mut Vec<u32>| -> Vec<usize> {
+        s.generation += 1;
+        let g = s.generation;
+        let Places { stamp, dist, .. } = s;
+        let mut reached = Vec::new();
+        let mut heap = BinaryHeap::new();
+        for t in cell.node_trixels(from, c.way) {
+            let t = t as usize;
+            stamp[t] = g;
+            dist[t] = 0.;
+            reached.push(t);
+            heap.push(Reverse((0u64, t)));
         }
-        *generation += 1;
-        let g = *generation;
-        // A walk from one node's trixels through the corridor's own and its two nodes', each trixel's distance in `dist[side]`, stamped with this call's generation (a trixel stamped otherwise is unreached); the trixels reached.
-        let mut walk = |side: usize, from: u32| -> Vec<usize> {
-            let (st, di) = (&mut stamp[side], &mut dist[side]);
-            let mut reached = Vec::new();
-            let mut heap = BinaryHeap::new();
-            for t in cell.node_trixels(from, c.way) {
-                let t = t as usize;
-                st[t] = g;
-                di[t] = 0.;
-                reached.push(t);
-                heap.push(Reverse((0u64, t)));
+        while let Some(Reverse((dk, k))) = heap.pop() {
+            let d = dist[k];
+            if dk as f32 / 256. > d + 1e-3 {
+                continue;
             }
-            while let Some(Reverse((dk, k))) = heap.pop() {
-                let d = di[k];
-                if dk as f32 / 256. > d + 1e-3 {
+            for j in cell_around(k) {
+                if !cell.on_way(j, c.way) {
                     continue;
                 }
-                for j in cell_around(k) {
-                    if !cell.on_way(j, c.way) || (cell.corridor_at(j, c.way) != cor && !cell.node_of(j, c.way).is_some_and(|n| n == c.a || n == c.b)) {
-                        continue;
+                if cell.corridor_at(j, c.way) != cor {
+                    match cell.node_of(j, c.way) {
+                        Some(n) if n == from => {}
+                        Some(n) => {
+                            if !touched.contains(&n) {
+                                touched.push(n);
+                            }
+                            continue;
+                        }
+                        None => continue,
                     }
-                    let nd = d + (grid_m(cell_centre(k), cell_centre(j)) / mahere_tiles::texel_m(ROUTE_DEPTH)) as f32;
-                    if st[j] == g && di[j] <= nd {
-                        continue;
-                    }
-                    if st[j] != g {
-                        reached.push(j);
-                    }
-                    st[j] = g;
-                    di[j] = nd;
-                    heap.push(Reverse(((nd * 256.0) as u64, j)));
+                }
+                let nd = d + (grid_m(cell_centre(k), cell_centre(j)) / mahere_tiles::texel_m(ROUTE_DEPTH)) as f32;
+                if stamp[j] == g && dist[j] <= nd {
+                    continue;
+                }
+                if stamp[j] != g {
+                    reached.push(j);
+                }
+                stamp[j] = g;
+                dist[j] = nd;
+                heap.push(Reverse(((nd * 256.0) as u64, j)));
+            }
+        }
+        reached
+    };
+    PLACES.with(|scratch| {
+        let s = &mut *scratch.borrow_mut();
+        if s.stamp.is_empty() {
+            s.stamp = vec![0; mahere_tiles::TRI];
+            s.dist = vec![0.; mahere_tiles::TRI];
+        }
+        // The corridor's own two first, then the rest the run touches.
+        let mut nodes = vec![c.a];
+        if c.b != c.a {
+            nodes.push(c.b);
+        }
+        let mut trixels: Vec<u32> = walk(s, c.a, &mut nodes).into_iter().filter(|&j| cell.corridor_at(j, c.way) == cor).map(|j| j as u32).collect();
+        trixels.sort_unstable();
+        let mut out = vec![f32::INFINITY; trixels.len() * nodes.len()];
+        for j in 0..nodes.len() {
+            if j > 0 {
+                walk(s, nodes[j], &mut Vec::new());
+            }
+            for (k, &t) in trixels.iter().enumerate() {
+                if s.stamp[t as usize] == s.generation {
+                    out[k * nodes.len() + j] = s.dist[t as usize];
                 }
             }
-            reached
-        };
-        let from_a = walk(0, c.a);
-        walk(1, c.b);
-        let mut out: Vec<(u32, f32, f32)> = from_a.into_iter().filter(|&j| stamp[1][j] == g && cell.corridor_at(j, c.way) == cor).map(|j| (j as u32, dist[0][j], dist[1][j])).collect();
-        out.sort_unstable_by_key(|p| p.0);
-        out
+        }
+        mahere_tiles::route::CorridorPlaces { nodes, trixels, dist: out }
     })
 }
 
-/// [`corridor_places`]' scratch, one a thread: a distance and a stamp per trixel of a cell for each of its two walks, reused call after call (a call's generation marks what it reached, so nothing is cleared between them; 2026-11-27: the walks searched a list for every trixel they touched, and a long route spent a tenth of its time there).
+/// [`corridor_places`]' scratch, one a thread: a distance and a stamp per trixel of a cell, reused walk after walk (a walk's generation marks what it reached, so nothing is cleared between them; 2026-11-27: the walks searched a list for every trixel they touched, and a long route spent a tenth of its time there).
 struct Places {
     generation: u32,
-    stamp: [Vec<u32>; 2],
-    dist: [Vec<f32>; 2],
+    stamp: Vec<u32>,
+    dist: Vec<f32>,
 }
 
 thread_local! {
-    static PLACES: std::cell::RefCell<Places> = const { std::cell::RefCell::new(Places { generation: 0, stamp: [Vec::new(), Vec::new()], dist: [Vec::new(), Vec::new()] }) };
+    static PLACES: std::cell::RefCell<Places> = const { std::cell::RefCell::new(Places { generation: 0, stamp: Vec::new(), dist: Vec::new() }) };
 }
 
 /// The shortest run of trixels from `from` to any of `to`, through the trixels of corridor `cor` of way `w` and the clusters at its ends, in texel edges; None when there is none.
@@ -791,18 +834,28 @@ fn stand(cells: &mut Cells, t: T, osm: i64) -> Option<(Stand, Arc<RouteCell>, u1
         return None;
     }
     let c = cell.corridors[cor as usize - 1];
-    // Where the cell's read worked it out; a trixel its own corridor's walk does not reach (one shared by a hub's corridors) is walked here.
+    // Which way along the corridor a node lies: its own two by name, a hub's others by where they are against the run from a to b.
+    let toward_b = |n: u32| -> bool {
+        if n == c.b || n == c.a {
+            return n == c.b && c.a != c.b;
+        }
+        let (p, s, pa, pb) = (cell_centre(n as usize), cell_centre(i), cell_centre(c.a as usize), cell_centre(c.b as usize));
+        (p.0 - s.0) * (pb.0 - pa.0) + (p.1 - s.1) * (pb.1 - pa.1) >= 0.
+    };
+    let end = |n: u32, d: f64| End { n: Node { key, name: n, osm }, d, toward_b: toward_b(n) };
+    // Where the cell's read worked it out; a trixel its own corridor's walk does not reach (one shared by a hub's corridors) is walked here, to the corridor's own two.
     let places = cell.places.get(cor as usize - 1).map(|p| p.get_or_init(|| corridor_places(&cell, cor)));
-    if let Some(k) = places.and_then(|p| p.binary_search_by_key(&(i as u32), |q| q.0).ok()) {
-        let (_, to_a, to_b) = places.unwrap()[k];
-        return Some((Stand::Between { cor, a: Node { key, name: c.a, osm }, b: Node { key, name: c.b, osm }, to_a: to_a as f64, to_b: to_b as f64 }, cell, w));
+    if let Some((p, k)) = places.and_then(|p| Some((p, p.trixels.binary_search(&(i as u32)).ok()?))) {
+        let row = &p.dist[k * p.nodes.len()..(k + 1) * p.nodes.len()];
+        let ends: Vec<End> = p.nodes.iter().zip(row).filter(|(_, d)| d.is_finite()).map(|(&n, &d)| end(n, d as f64)).collect();
+        return (!ends.is_empty()).then_some((Stand::Between { cor, ends }, cell.clone(), w));
     }
     let to = |name: u32| -> Option<f64> {
         let targets: Vec<usize> = cell.node_trixels(name, w).into_iter().map(|x| x as usize).collect();
         trace(&cell, w, cor, i, &targets, [c.a, c.b]).map(|(d, _)| d)
     };
-    let (to_a, to_b) = (to(c.a)?, to(c.b)?);
-    Some((Stand::Between { cor, a: Node { key, name: c.a, osm }, b: Node { key, name: c.b, osm }, to_a, to_b }, cell, w))
+    let ends: Vec<End> = [c.a, c.b].into_iter().filter_map(|n| Some(end(n, to(n)?))).collect();
+    (ends.len() == 2).then_some((Stand::Between { cor, ends }, cell.clone(), w))
 }
 
 /// The best route from one point to another, or why there is none: a search over the cells' graphs, node to node along corridors, onto other ways at junctions, across cells (and diamonds) at the edges.
@@ -887,16 +940,12 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
                 let est = estimate(ll_of(&mut cells, *n, &mut node_ll));
                 push(&mut states, &mut open, &mut index, *n, g0, usize::MAX, Via::Start, est);
             }
-            Stand::Between { cor, a, b, to_a, to_b } => {
+            Stand::Between { cor, ends } => {
                 let c = cell.corridors[*cor as usize - 1];
                 let keep = travel.keeps_one_ways();
-                if !keep || c.dir != 1 {
-                    let est = estimate(ll_of(&mut cells, *a, &mut node_ll));
-                    push(&mut states, &mut open, &mut index, *a, g0 + to_a * texel / speed, usize::MAX, Via::Start, est);
-                }
-                if !keep || c.dir != 2 {
-                    let est = estimate(ll_of(&mut cells, *b, &mut node_ll));
-                    push(&mut states, &mut open, &mut index, *b, g0 + to_b * texel / speed, usize::MAX, Via::Start, est);
+                for e in ends.iter().filter(|e| e.may_go(&c, keep)) {
+                    let est = estimate(ll_of(&mut cells, e.n, &mut node_ll));
+                    push(&mut states, &mut open, &mut index, e.n, g0 + e.d * texel / speed, usize::MAX, Via::Start, est);
                 }
             }
         }
@@ -917,16 +966,19 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
                 goal.insert(n, (g, t, osm));
             }
         };
+        if std::env::var_os("MAHERE_ROUTE_LOG").is_some() {
+            match &st {
+                Stand::At(n) => eprintln!("end d{} way {osm} {m:.0} m off: at node {} of {}", t.depth, n.name, n.key.name()),
+                Stand::Between { cor, ends } => eprintln!("end d{} way {osm} {m:.0} m off: corridor {cor} (dir {}) of {}, {}", t.depth, cell.corridors[*cor as usize - 1].dir, t.cell().0.name(), ends.iter().map(|e| format!("node {} {:.1} texels{}", e.n.name, e.d, if e.toward_b { " on" } else { " back" })).collect::<Vec<_>>().join(", ")),
+            }
+        }
         match st {
             Stand::At(n) => add(n, extra),
-            Stand::Between { cor, a, b, to_a, to_b } => {
+            Stand::Between { cor, ends } => {
                 let c = cell.corridors[cor as usize - 1];
                 let keep = travel.keeps_one_ways();
-                if !keep || c.dir != 2 {
-                    add(a, extra + to_a * texel / speed);
-                }
-                if !keep || c.dir != 1 {
-                    add(b, extra + to_b * texel / speed);
+                for e in ends.iter().filter(|e| e.may_come(&c, keep)) {
+                    add(e.n, extra + e.d * texel / speed);
                 }
             }
         }
@@ -995,16 +1047,12 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
                     let est = estimate(ll_of(cells, m, node_ll));
                     push(states, open, index, m, g, i, Via::Level { at: t, cor: 0, dead }, est);
                 }
-                Stand::Between { cor, a: ma, b: mb, to_a, to_b } => {
+                Stand::Between { cor, ends } => {
                     let k = c.corridors[cor as usize - 1];
                     let keep = travel.keeps_one_ways();
-                    if !keep || k.dir != 1 {
-                        let est = estimate(ll_of(cells, ma, node_ll));
-                        push(states, open, index, ma, g + to_a * tm / sp, i, Via::Level { at: t, cor, dead }, est);
-                    }
-                    if !keep || k.dir != 2 {
-                        let est = estimate(ll_of(cells, mb, node_ll));
-                        push(states, open, index, mb, g + to_b * tm / sp, i, Via::Level { at: t, cor, dead }, est);
+                    for e in ends.iter().filter(|e| e.may_go(&k, keep)) {
+                        let est = estimate(ll_of(cells, e.n, node_ll));
+                        push(states, open, index, e.n, g + e.d * tm / sp, i, Via::Level { at: t, cor, dead }, est);
                     }
                 }
             }
@@ -1157,7 +1205,8 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
     nodes = unpacked;
     if std::env::var_os("MAHERE_ROUTE_LOG").is_some() {
         for (n, g, _, via) in &nodes {
-            eprintln!("  depth {} cell {} node {} way {} at {:.0} s via {via:?}", n.key.depth, n.key.name(), n.name, n.osm, g);
+            let ll = T::from_cell(n.key, n.name as usize).lat_lon();
+            eprintln!("  depth {} cell {} node {} way {} at {:.5},{:.5} at {:.0} s via {via:?}{}", n.key.depth, n.key.name(), n.name, n.osm, ll.0, ll.1, g, goal.get(n).map_or(String::new(), |e| format!(" (a goal, {:.0} s on)", e.0)));
         }
     }
     // The route as runs of trixels, each along one way: a whole corridor's run carries the corridor's own length (the road's, from the bake).
@@ -1165,15 +1214,15 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
     let extend = |runs: &mut Vec<Run>, t: Vec<T>, osm: i64, arc: Option<f64>| runs.push(Run { t, osm, arc });
     // From the start trixel to the first node, along its corridor.
     let first = nodes[0].0;
-    if let Some((t, osm, st)) = start_stands.iter().find(|(_, osm, st)| *osm == first.osm && match st { Stand::At(n) => *n == first, Stand::Between { a, b, .. } => *a == first || *b == first }) {
+    if let Some((t, osm, st)) = start_stands.iter().find(|(_, osm, st)| *osm == first.osm && match st { Stand::At(n) => *n == first, Stand::Between { ends, .. } => ends.iter().any(|e| e.n == first) }) {
         let (key, ti) = t.cell();
         if let Some(cell) = cells.get(key) {
             let w = cell.ways.iter().position(|x| x.osm == *osm).map_or(0, |p| p as u16 + 1);
             match st {
                 Stand::At(_) => extend(&mut runs, vec![*t], *osm, None),
-                Stand::Between { cor, a, b, .. } => {
+                Stand::Between { cor, .. } => {
                     let targets: Vec<usize> = cell.node_trixels(first.name, w).into_iter().map(|x| x as usize).collect();
-                    match trace(&cell, w, *cor, ti, &targets, [a.name, b.name]) {
+                    match trace(&cell, w, *cor, ti, &targets, [first.name; 2]) {
                         Some((_, path)) => extend(&mut runs, path.into_iter().map(|j| T::from_cell(key, j)).collect(), *osm, None),
                         None => extend(&mut runs, vec![*t], *osm, None),
                     }
@@ -1208,9 +1257,9 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
                 let (key, ti) = at.cell();
                 let traced = cells.get(key).and_then(|cell| {
                     let w = cell.ways.iter().position(|x| x.osm == n.osm).map_or(0, |p| p as u16 + 1);
-                    let c = cell.corridors[cor as usize - 1];
+                    // The node may be any the run touches, a hub's too: only its own trixels open to the trace.
                     let targets: Vec<usize> = cell.node_trixels(n.name, w).into_iter().map(|x| x as usize).collect();
-                    trace(&cell, w, cor, ti, &targets, [c.a, c.b]).map(|(_, path)| path)
+                    trace(&cell, w, cor, ti, &targets, [n.name; 2]).map(|(_, path)| path)
                 });
                 match traced {
                     Some(path) => extend(&mut runs, path.into_iter().map(|j| T::from_cell(n.key, j)).collect(), n.osm, None),
@@ -1228,9 +1277,8 @@ pub fn find_cached(store: Arc<dyn CellStore>, bundles: Option<Arc<dyn CellStore>
             let w = cell.ways.iter().position(|x| x.osm == osm).map_or(0, |p| p as u16 + 1);
             let cor = cell.corridor_at(ti, w);
             if cor != 0 {
-                let c = cell.corridors[cor as usize - 1];
                 let from_t = cell.node_trixels(lastn.name, w);
-                if let Some((_, mut path)) = from_t.iter().find_map(|&f| trace(&cell, w, cor, f as usize, &[ti], [c.a, c.b])) {
+                if let Some((_, mut path)) = from_t.iter().find_map(|&f| trace(&cell, w, cor, f as usize, &[ti], [lastn.name; 2])) {
                     path.remove(0);
                     extend(&mut runs, path.into_iter().map(|j| T::from_cell(key, j)).collect(), osm, None);
                 }

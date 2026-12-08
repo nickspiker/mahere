@@ -340,6 +340,10 @@ pub struct MapCore {
     pub contour_hold: Option<f32>,
     /// The next frame fits the whole globe to the screen (a fresh install's first view; the screen's size is known only then).
     fit_globe: bool,
+    /// The next route found is framed: a route asked for by a person (a pin put down, a destination picked, the travel changed), never one navigation asked for again because the fix left it; a camera move while it is searched forgets it (Nick 2026-12-08: "zoom to fit when we get a route solution").
+    fit_route: bool,
+    /// A route came in to frame, at the next tick (which knows the screen).
+    fit_due: bool,
     /// When the map was made, until its first view is complete (then logged).
     started: Option<Instant>,
     /// Since when the view has had cells missing, and how many arrived since: logged as the view's time to sharp once none is missing (ferros, 2026-11-14: "the map seems to be loading quite slow").
@@ -508,6 +512,8 @@ impl MapCore {
             contour_interval: 0.0,
             contour_hold: None,
             fit_globe: false,
+            fit_route: false,
+            fit_due: false,
             started: Some(Instant::now()),
             unsharp: None,
             device_heading: 0.0,
@@ -748,6 +754,50 @@ impl MapCore {
         }
         self.clamp_camera();
         self.camera_moved(w, h);
+    }
+
+    /// The camera framing these places, the bearing kept: the middle of their box on the screen at the view's centre, at the scale where the box fits the view with an eighth to spare (as a track is framed). The box is taken in the screen's own plane, so the fit is right at any size, a hemisphere's included.
+    pub fn frame(&mut self, pts: &[(f64, f64)], w: usize, h: usize) {
+        let bearing = self.cam.bearing();
+        let units: Vec<[f64; 3]> = pts.iter().map(|&(la, lo)| Camera::unit(la, lo)).collect();
+        let sum = units.iter().fold([0.0; 3], |s, p| [s[0] + p[0], s[1] + p[1], s[2] + p[2]]);
+        let n = dot(sum, sum).sqrt();
+        // Places spread evenly round the globe have no middle to look at: the camera stays.
+        if n < 1e-12 {
+            return;
+        }
+        let at = |v: [f64; 3]| (v[2].asin().to_degrees(), v[1].atan2(v[0]).to_degrees());
+        let mid = at([sum[0] / n, sum[1] / n, sum[2] / n]);
+        let mut cam = Camera::new(mid.0, mid.1, self.cam.ppd, bearing);
+        // The places on the screen's plane, a unit globe: their box about the camera point.
+        let plane = |cam: &Camera| -> Vec<(f64, f64)> {
+            let b = cam.basis();
+            units.iter().map(|&p| (dot(p, b[0]), dot(p, b[1]))).collect()
+        };
+        // The box's middle, put at the view's centre: the point of the globe that lands there. The box seen from there is a little other than from before (the projection bends it), so again, each pass leaving the square of the last's error: four leave none a pixel shows.
+        for _ in 0..4 {
+            let uv = plane(&cam);
+            let (lo, hi) = uv.iter().fold(((f64::MAX, f64::MAX), (f64::MIN, f64::MIN)), |(lo, hi), &(u, v)| ((lo.0.min(u), lo.1.min(v)), (hi.0.max(u), hi.1.max(v))));
+            let (uc, vc) = ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
+            let b = cam.basis();
+            // Inside the disk: a route never spans a hemisphere (the search gives up long before).
+            let z = (1.0 - uc * uc - vc * vc).sqrt();
+            let c = [uc * b[0][0] + vc * b[1][0] + z * b[2][0], uc * b[0][1] + vc * b[1][1] + z * b[2][1], uc * b[0][2] + vc * b[1][2] + z * b[2][2]];
+            let middle = at(c);
+            cam = Camera::new(middle.0, middle.1, self.cam.ppd, bearing);
+        }
+        // The scale: the farthest place across, up and from the centre against the room the view has each way (as `ppd_floor` measures it).
+        let uv = plane(&cam);
+        let (across, up, out) = uv.iter().fold((0.0f64, 0.0f64, 0.0f64), |m, &(u, v)| (m.0.max(u.abs()), m.1.max(v.abs()), m.2.max((u * u + v * v).sqrt())));
+        let view = view();
+        let spare = 1. - 1. / ((1 << 3) as f64);
+        let radius = spare * ((w as f64 * 0.5 - view.dx.abs()) / across).min((h as f64 * 0.5 - view.dy.abs()) / up).min(view.radius / out);
+        // The zoom's own bounds, as a pinch has them: the globe never smaller than the screen fits, and a route a few metres long not past the finest zoom (its scale there is infinite for a single place).
+        cam.ppd = (radius * core::f64::consts::PI / 180.0).clamp(Self::ppd_floor(w, h), 4_000_000.);
+        self.cam = cam;
+        self.clamp_camera();
+        self.unlock_measure();
+        self.dirty = true;
     }
 
     // ==================== INK AND SELECTION ====================
@@ -1304,6 +1354,8 @@ impl MapCore {
     }
 
     pub fn camera_moved(&mut self, _w: usize, _h: usize) {
+        self.fit_route = false;
+        self.fit_due = false;
         self.unlock_measure();
         self.dirty = true;
     }
@@ -1320,8 +1372,17 @@ impl MapCore {
     // ==================== PROGRESS ====================
 
     /// Integrate async-loaded cells. True if a redraw is due: cells arrived or the camera/sun/GPS changed since the last render.
-    pub fn tick(&mut self, _w: usize, _h: usize) -> bool {
+    pub fn tick(&mut self, w: usize, h: usize) -> bool {
         let routed = self.poll_route() | self.poll_refine() | self.poll_terrain();
+        // A route a person asked for, framed as it comes in: the line and its pins (Nick 2026-12-08: "zoom to fit when we get a route solution"). Here, before a host keys its frame on the camera.
+        if std::mem::take(&mut self.fit_due) && w > 0 && h > 0 {
+            let pins = match self.route_mode {
+                RouteMode::Navigate => [self.gps.map(|g| (g.lat, g.lon)), self.nav_to],
+                _ => [self.pin_a, self.pin_b],
+            };
+            let pts: Vec<(f64, f64)> = self.route.iter().flat_map(|r| r.pts.iter().copied()).chain(pins.into_iter().flatten()).collect();
+            self.frame(&pts, w, h);
+        }
         self.follow_fix();
         let arrived = self.res.drain();
         if arrived > 0 {
@@ -1495,10 +1556,14 @@ impl MapCore {
         let Ok(found) = rx.try_recv() else { return false };
         self.route_rx = None;
         match found {
-            Ok(r) => self.route = Some(Arc::new(r)),
+            Ok(r) => {
+                self.route = Some(Arc::new(r));
+                self.fit_due = std::mem::take(&mut self.fit_route);
+            }
             Err(e) => {
                 self.route = None;
                 self.route_error = Some(e);
+                self.fit_route = false;
             }
         }
         self.route_version += 1;
@@ -1559,6 +1624,7 @@ impl MapCore {
 
     /// The route asked for again from the pins or the fix as they stand (a pin dropped, the way of travel changed).
     pub fn reroute(&mut self) {
+        self.fit_route = true;
         match self.route_mode {
             RouteMode::Directions => {
                 if let (Some(a), Some(b)) = (self.pin_a, self.pin_b) {
@@ -1649,6 +1715,8 @@ impl MapCore {
         };
         if off {
             self.reroute();
+            // Navigation asking again leaves the view where the person keeps it.
+            self.fit_route = false;
         }
     }
 
@@ -2862,6 +2930,26 @@ mod tests {
         assert_eq!(map.nav_to, Some(to));
         assert!(map.pin_a.is_none() && map.pin_b.is_none());
         assert!(map.routing());
+    }
+
+    /// A route framed (Nick 2026-12-08: "zoom to fit when we get a route solution"): every place inside the view with an eighth to spare, the widest one at that edge, the box's middle at the view's centre and the bearing kept; tall and wide boxes both, on a screen that is not square.
+    #[test]
+    fn frame_fits_the_places_with_an_eighth_to_spare() {
+        let (w, h) = (600, 400);
+        for (pts, bearing) in [(vec![(47.43711, -122.48747), (47.46, -122.40), (47.48509, -122.46837)], 0.3), (vec![(46.99, -120.55), (47.61, -122.33)], 0.0), (vec![(18.56, 108.75), (19.90, 110.58), (19.2, 109.1)], 2.0)] {
+            let mut map = MapCore::new(Arc::new(Empty), Camera::new(0.0, 0.0, 20_000.0, bearing));
+            map.frame(&pts, w, h);
+            assert!((map.cam.bearing() - bearing).abs() < 1e-9, "the bearing kept");
+            let (cx, cy) = Camera::centre(w, h);
+            let screen: Vec<(f64, f64)> = pts.iter().map(|&(la, lo)| map.cam.geo_to_screen(la, lo, w, h)).collect();
+            let (rx, ry) = screen.iter().fold((0.0f64, 0.0f64), |m, &(x, y)| (m.0.max((x - cx).abs()), m.1.max((y - cy).abs())));
+            let spare = 1. - 1. / ((1 << 3) as f64);
+            let (room_x, room_y) = (w as f64 * 0.5 * spare, h as f64 * 0.5 * spare);
+            assert!(rx <= room_x + 1e-6 && ry <= room_y + 1e-6, "inside the view: {rx} of {room_x}, {ry} of {room_y}");
+            assert!((rx - room_x).abs() < 1e-3 || (ry - room_y).abs() < 1e-3, "the widest at the edge: {rx} of {room_x}, {ry} of {room_y}");
+            let (lo, hi) = screen.iter().fold(((f64::MAX, f64::MAX), (f64::MIN, f64::MIN)), |(lo, hi), &(x, y)| ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y))));
+            assert!(((lo.0 + hi.0) / 2.0 - cx).abs() < 1e-3 && ((lo.1 + hi.1) / 2.0 - cy).abs() < 1e-3, "the box's middle at the centre: {lo:?} {hi:?}");
+        }
     }
 
     /// Shells that draw on demand rely on `tick` to report camera changes (the Android two-finger path has no redraw request of its own).

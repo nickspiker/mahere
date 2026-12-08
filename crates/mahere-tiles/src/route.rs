@@ -46,12 +46,22 @@ pub struct RouteCell {
     pub stackcor: Vec<u16>,
     /// At bake time only (never written): each stamped trixel's distance along its way's own line, metres from the line's start, sorted by (trixel, way). A corridor's length is the difference at its two nodes — the road's true length, whatever its bearing on the grid (Nick 2026-10-26: a corridor's trixel steps are a staircase, 12 to 21 percent short and 9 points apart by bearing). Carried up the pyramid; a cell read from its section has none, and its graph measures the staircase.
     pub arc: Vec<(u32, u16, f32)>,
-    /// Worked out the first time a route search stands on a corridor (never written), one slot a corridor: its trixels' distances along it to its two nodes, texel edges, sorted by trixel, so a search standing anywhere on it looks it up instead of walking it (Nick 2026-11-21: navigation "abhorrently slow"; 168,000 walks took 5.6 of a 15 km route's 6.4 seconds).
-    pub places: Vec<std::sync::OnceLock<Vec<(u32, f32, f32)>>>,
+    /// Worked out the first time a route search stands on a corridor (never written), one slot a corridor: [`CorridorPlaces`], so a search standing anywhere on it looks it up instead of walking it (Nick 2026-11-21: navigation "abhorrently slow"; 168,000 walks took 5.6 of a 15 km route's 6.4 seconds).
+    pub places: Vec<std::sync::OnceLock<CorridorPlaces>>,
     /// Worked out when the cell is read (never written): the nodes by (name, way, trixel), so a node's trixels are a binary search, not a pass over every node ([`Self::index_nodes`]).
     pub by_name: Vec<(u32, u16, u32)>,
     /// The crossings ([`Crossings`]): worked out with the graph, written in a section of their own.
     pub crossings: Option<Crossings>,
+}
+
+/// Where a corridor's trixels stand: the nodes its run touches (its two, or a hub's several, its own two first) and each trixel's distance along the run to each of them, texel edges (2026-12-08: a pin on Vashon Highway stood only between the two nodes of the hub's first corridor, 440 m on and 490 m back, and the route drove past it to the far one and back, with a junction 60 m short of it).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CorridorPlaces {
+    pub nodes: Vec<u32>,
+    /// The run's trixels, sorted.
+    pub trixels: Vec<u32>,
+    /// A row a trixel, a column a node; infinite where the run does not reach the node from that trixel.
+    pub dist: Vec<f32>,
 }
 
 /// A run of one way's trixels between two nodes.
