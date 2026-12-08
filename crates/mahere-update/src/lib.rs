@@ -1,4 +1,4 @@
-//! Updates (Nick 2026-10-13: "steal the update button from Photon", a few platforms): two channels, release and dev, each a VSF manifest in the bucket signed with the author's key, one section per platform and architecture naming the build, where it lives, its size and its BLAKE3. The app checks a channel, takes its own platform's row, downloads the build, checks it against the signed hash, and hands it on to be installed (Android's package installer, or the desktop binary swapped in place). Version is the build number, the repository's commit count, the same everywhere.
+//! Updates (Nick 2026-10-13: "steal the update button from Photon", a few platforms): two channels, release and dev, each a VSF manifest in the bucket signed with the author's key, one section per platform and architecture naming the build, where it lives, its size and its BLAKE3. The app checks a channel, takes its own platform's row, downloads the build, checks it against the signed hash, and hands it on to be installed (Android's package installer, or the desktop binary swapped in place). Every build carries a number, its Eagle time in seconds >> 6 (the commit count until 2026-12-08), one per publish run; versions are compared by their own numbers.
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -51,7 +51,7 @@ impl Channel {
 pub struct Row {
     pub platform: String,
     pub arch: String,
-    /// Android's version code, the commit count: what builds from before the version numbers compared (they take any release whose build is not theirs).
+    /// Android's version code, the build's Eagle time >> 6 (the commit count until 2026-12-08): what builds from before the version numbers compared (they take any release whose build is not theirs).
     pub build: u64,
     /// The version, major, minor and patch (Nick 2026-10-15: Photon's numbering): a release is x.y.0, a dev build carries its patch. [0, 0, 0] for a row from before.
     pub version: [u64; 3],
@@ -75,7 +75,7 @@ pub fn our_version() -> [u64; 3] {
     parse_version(env!("CARGO_PKG_VERSION")).unwrap_or([0, 0, 0])
 }
 
-/// This build's number, the commit count the publish scripts stamp (MAHERE_VERSION_CODE); 0 for a local build, which no channel ever counts as current.
+/// This build's number, the Eagle time >> 6 the publish scripts stamp (MAHERE_VERSION_CODE); 0 for a local build, which no channel ever counts as current.
 pub fn our_build() -> u64 {
     option_env!("MAHERE_VERSION_CODE").and_then(|s| s.parse().ok()).unwrap_or(0)
 }

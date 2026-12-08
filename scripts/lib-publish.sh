@@ -22,14 +22,14 @@ set_version() {
 Built with Claude Opus 5.5"
 }
 
-# stamp: the environment a build carries, from the version and the commit: Android's version code and the name a person reads.
-# The code is the commit count, as Photon's (Nick 2026-10-22): Android's private "is this newer" number, rising by one a commit, read for nothing else; no positional version in it to overflow or collide. The first numbering's codes ran to 225012 and 0.0.0 went out once at 300000, so a phone holding either uninstalls once.
+# stamp: the environment a build carries, from the version and the clock: Android's version code and the name a person reads.
+# The code is the build's Eagle time in seconds >> 6, as Photon's and Lumis's (Nick 2026-12-08: "Can't be relying on git"): Android's private "is this newer" number, 64 s a step, read for nothing else, needing no history and no stored counter; about 28.3 million at its start, under 2^31 until about the year 6300. Taken once a run, so every platform a release builds carries the same code. From 2026-10-22 it was the commit count (553 at the last), which a shallow clone, a rewritten history or a tree imported without its history lowers; every code from here is far above it. The first numbering's codes ran to 225012 and 0.0.0 went out once at 300000, so a phone holding either uninstalls once.
 stamp() {
     V=$(version)
     MAJOR=$(echo "$V" | cut -d. -f1)
     MINOR=$(echo "$V" | cut -d. -f2)
     PATCH=$(echo "$V" | cut -d. -f3)
-    export MAHERE_VERSION_CODE=$(git rev-list --count HEAD)
+    export MAHERE_VERSION_CODE=$(( ($(date -u +%s) - $(date -u -d "1969-07-20 20:17:40" +%s)) >> 6 ))
     # The name people read is the version alone, digits only (Nick 2026-10-26: letters in a version); the build number is the manifest's own field.
     export MAHERE_VERSION_NAME="$V"
 }

@@ -9,8 +9,9 @@ android {
         applicationId "nz.mahere.app"
         minSdk 26
         targetSdk 35
-        // The publish script passes the version code (the commit count, as Photon's) and the name (version + short hash); a local build is 1 / dev.
-        def vcode = System.getenv("MAHERE_VERSION_CODE") ?: "1"
+        // The publish script passes the version code (the build's Eagle time in seconds >> 6, scripts/lib-publish.sh stamp, so the APK, the Rust inside it and the manifest row carry one number) and the name. A build no script stamped takes the same clock here, as Photon's and Lumis's, so it installs over a published one; its name is dev.
+        def eagleBuildCode = (java.time.Duration.between(java.time.LocalDateTime.of(1969, 7, 20, 20, 17, 40).toInstant(java.time.ZoneOffset.UTC), java.time.Instant.now()).getSeconds() >> 6).toString()
+        def vcode = System.getenv("MAHERE_VERSION_CODE") ?: eagleBuildCode
         def vname = System.getenv("MAHERE_VERSION_NAME") ?: "dev"
         versionCode vcode.toInteger()
         versionName vname
