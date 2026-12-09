@@ -1,4 +1,4 @@
-//! areainfo <area.vsf[.zst]> [published dir] [measured area.vsf[.zst]]: an area's name, detail, box and ground, its cells at each depth, and what its 1 m download would weigh: by the mean cell sizes `mean_cell_bytes` assumes, and, given a published directory and an area already baked, by that area's own bytes per cell at each depth and layer.
+//! areainfo <area.vsf> [published dir] [measured area.vsf]: an area's name, detail, box and ground, its cells at each depth, and what its 1 m download would weigh: by the mean cell sizes `mean_cell_bytes` assumes, and, given a published directory and an area already baked, by that area's own bytes per cell at each depth and layer.
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let area = mahere_tiles::area::Area::decode(&std::fs::read(&a[1]).unwrap()).expect("an area");

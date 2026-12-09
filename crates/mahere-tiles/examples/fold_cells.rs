@@ -8,7 +8,7 @@ fn main() {
     let loss = mahere_tiles::Loss { dem_m: value("--dem-loss").map(|v| v.parse().unwrap()).unwrap_or(0.2), img: value("--img-loss").map(|v| v.parse().unwrap()).unwrap_or(16) };
     let over = std::path::PathBuf::from(&args[0]);
     let into = std::path::PathBuf::from(&args[1]);
-    let files: Vec<_> = std::fs::read_dir(&over).expect("over dir").flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "zst")).collect();
+    let files: Vec<_> = std::fs::read_dir(&over).expect("over dir").flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "vsf")).collect();
     let merged = AtomicUsize::new(0);
     files.par_iter().for_each(|path| {
         let name = path.file_name().unwrap();

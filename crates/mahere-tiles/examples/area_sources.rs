@@ -13,8 +13,8 @@ fn main() {
     // --topobathy may be given more than once: an area along several of NOAA's sets (Puget Sound, Bellingham, Juan de Fuca).
     let topobathy: Vec<String> = args.windows(2).filter(|w| w[0] == "--topobathy").map(|w| format!("{}/", w[1].trim_end_matches('/'))).collect();
     let root = format!("data/areas/{area}");
-    // The area's document: VSF with its planes coded inside, or the zstd form areas had before 7.1.
-    let doc = [format!("{root}/{area}.vsf"), format!("{root}/{area}.vsf.zst")].into_iter().find(|p| std::path::Path::new(p).exists()).unwrap_or_else(|| format!("{root}/{area}.vsf"));
+    // The area's document: VSF with its planes coded inside.
+    let doc = format!("{root}/{area}.vsf");
 
     // The pieces and their boxes, from the area document.
     let a = mahere_tiles::area::Area::decode(&std::fs::read(&doc).unwrap_or_else(|e| panic!("{doc}: {e}"))).expect("an area document");

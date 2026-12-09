@@ -436,8 +436,8 @@ fn chunk_doc(fixes: &[Fix]) -> Option<Vec<u8>> {
         .ok()
 }
 
-/// A chunk document's fixes; `unix` for a chunk from before 2026-11-21, whose times were UNIX milliseconds in `ms`.
-fn chunk_fixes(plain: &[u8], unix: bool) -> Option<Vec<Fix>> {
+/// A chunk document's fixes.
+fn chunk_fixes(plain: &[u8]) -> Option<Vec<Fix>> {
     let (header, end) = vsf::VsfHeader::decode(plain).ok()?;
     let s = header.sections(plain, end).ok()?.into_iter().find(|s| s.name == "fixes")?;
     // Columns read whatever way VSF hands them back (a one-dimensional tensor parses as a vector), a coded one decoded.
@@ -461,8 +461,7 @@ fn chunk_fixes(plain: &[u8], unix: bool) -> Option<Vec<Fix>> {
         Some(VsfType::t_u4(t)) => Some(t.data),
         _ => None,
     };
-    let times = if unix { i64s(col("ms"))?.into_iter().map(et_of_unix_ms).collect() } else { i64s(col("et"))? };
-    let (c, t, hh, a, va, sp, b) = (u64s(col("coord"))?, times, i32s(col("height"))?, u16s(col("accuracy"))?, u16s(col("vaccuracy"))?, u16s(col("speed"))?, u16s(col("bearing"))?);
+    let (c, t, hh, a, va, sp, b) = (u64s(col("coord"))?, i64s(col("et"))?,i32s(col("height"))?, u16s(col("accuracy"))?, u16s(col("vaccuracy"))?, u16s(col("speed"))?, u16s(col("bearing"))?);
     let n = c.len();
     if [t.len(), hh.len(), a.len(), va.len(), sp.len(), b.len()].iter().any(|&l| l != n) {
         return None;
@@ -518,20 +517,16 @@ impl TrackRecorder {
     }
 }
 
-/// One recorded chunk's fixes. A chunk in an older form is written again in today's as it is read, so the forms before die out on the devices that hold them: zstd around the document with UNIX times (to 2026-11-21; this reader is all that is left of zstd, and goes once the recordings are rewritten), and before that latitude, longitude, the map's elevation and unix seconds as f64s, read with the place and time only (its height was the map's, not the receiver's).
+/// One recorded chunk's fixes. A chunk in the form before 2026-10-13 (latitude, longitude, the map's elevation and unix seconds as f64s) is written again in today's as it is read, with the place and time only (its height was the map's, not the receiver's). One from 2026-10-13 to 2026-11-21 had zstd around it (never approved; compression is VSF's): it is not read.
 pub fn track_chunk(store: &Store, start: i64, chunk: u32) -> Option<Vec<Fix>> {
     let key = track_chunk_key(start, chunk);
     let bytes = store.read(&key).ok()??;
     if bytes.starts_with("RÅ<".as_bytes()) {
-        return chunk_fixes(&bytes, false);
+        return chunk_fixes(&bytes);
     }
-    let fixes = if bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-        chunk_fixes(&zstd::decode_all(&bytes[..]).ok()?, true)?
-    } else {
-        let mut ptr = 0usize;
-        let old = tensor_f64(vsf::parse(&bytes, &mut ptr).ok()?)?;
-        old.chunks_exact(4).map(|f| Fix { coord: mahere_coord::Coord::from_lat_lon(f[0], f[1]).raw(), et: et_of_unix_ms((f[3] * 1000.0) as i64), height_m: None, accuracy_m: 0.0, v_accuracy_m: None, speed_ms: None, bearing_deg: None }).collect()
-    };
+    let mut ptr = 0usize;
+    let old = tensor_f64(vsf::parse(&bytes, &mut ptr).ok()?)?;
+    let fixes: Vec<Fix> = old.chunks_exact(4).map(|f| Fix { coord: mahere_coord::Coord::from_lat_lon(f[0], f[1]).raw(), et: et_of_unix_ms((f[3] * 1000.0) as i64), height_m: None, accuracy_m: 0.0, v_accuracy_m: None, speed_ms: None, bearing_deg: None }).collect();
     if let Some(doc) = chunk_doc(&fixes) {
         let _ = store.write(&key, &doc);
     }
@@ -648,13 +643,7 @@ pub fn recover_tracks(store: &Store) -> usize {
     let mut chunks: Vec<Vec<Fix>> = Vec::new();
     for addr in store.vault().live_addrs().unwrap_or_default() {
         let Ok(Some(b)) = store.vault().read_device_addr(&addr) else { continue };
-        let fixes = if b.starts_with("RÅ<".as_bytes()) {
-            chunk_fixes(&b, false)
-        } else if b.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-            zstd::decode_all(&b[..]).ok().and_then(|p| chunk_fixes(&p, true))
-        } else {
-            None
-        };
+        let fixes = if b.starts_with("RÅ<".as_bytes()) { chunk_fixes(&b) } else { None };
         if let Some(f) = fixes.filter(|f| !f.is_empty() && known.binary_search(&f[0].et).is_err()) {
             chunks.push(f);
         }
@@ -844,28 +833,6 @@ mod tests {
         assert_eq!(load_session(&store2), Some(s), "session must survive reopen");
         assert_eq!(track_chunks(&store2, key), Some(4), "track counter must survive reopen");
 
-        // A chunk recorded before 2026-11-21 (zstd around the document, UNIX milliseconds) reads with its times as Eagle Time and is written again in today's form.
-        let old = VsfBuilder::new()
-            .add_section(
-                "fixes",
-                vec![
-                    ("coord".to_string(), VsfType::t_u6(Tensor::new(vec![1], vec![7]))),
-                    ("ms".to_string(), VsfType::t_i6(Tensor::new(vec![1], vec![1_791_900_000_000]))),
-                    ("height".to_string(), VsfType::t_i5(Tensor::new(vec![1], vec![i32::MIN]))),
-                    ("accuracy".to_string(), VsfType::t_u4(Tensor::new(vec![1], vec![350]))),
-                    ("vaccuracy".to_string(), VsfType::t_u4(Tensor::new(vec![1], vec![NONE16]))),
-                    ("speed".to_string(), VsfType::t_u4(Tensor::new(vec![1], vec![NONE16]))),
-                    ("bearing".to_string(), VsfType::t_u4(Tensor::new(vec![1], vec![NONE16]))),
-                ],
-            )
-            .build()
-            .unwrap();
-        store2.write(&track_chunk_key(key, 9), &zstd::encode_all(&old[..], 3).unwrap()).unwrap();
-        let fixes = track_chunk(&store2, key, 9).unwrap();
-        assert_eq!((fixes[0].coord, fixes[0].et, fixes[0].accuracy_m), (7, et_of_unix_ms(1_791_900_000_000), 3.5));
-        assert!(store2.read(&track_chunk_key(key, 9)).unwrap().unwrap().starts_with("RÅ<".as_bytes()), "rewritten as VSF");
-        assert_eq!(track_chunk(&store2, key, 9), Some(fixes));
-
         // The recorded track is in the index and reads back whole; a recording from before the index is found once, as a track of its own under its first fix; a deleted track leaves the index and its chunks.
         assert_eq!(tracks(&store2), vec![key]);
         assert_eq!(track_fixes(&store2, key).len(), 200);
@@ -1023,7 +990,7 @@ pub fn cells_dir(base: Option<&str>) -> std::path::PathBuf {
     std::path::Path::new(&data).join("mahere").join("cells")
 }
 
-/// What the vault holds, by kind (2026-10-19: with the cells moved out it still held 26,457 entries): every live entry read and named by its VSF sections (sorted, joined by `+`), or `zstd` (a whole cell from before the flag day), `etag` (a short quoted string, a cell's tag), `raw` (anything else), `unreadable`; each kind with its count and bytes, the most numerous first.
+/// What the vault holds, by kind (2026-10-19: with the cells moved out it still held 26,457 entries): every live entry read and named by its VSF sections (sorted, joined by `+`), or `etag` (a short quoted string, a cell's tag), `raw` (anything else), `unreadable`; each kind with its count and bytes, the most numerous first.
 pub fn vault_census(vault: &FlatStorage) -> Result<Vec<(String, usize, u64)>, StorageError> {
     let mut kinds: std::collections::HashMap<String, (usize, u64)> = std::collections::HashMap::new();
     for addr in vault.live_addrs()? {
@@ -1043,9 +1010,6 @@ pub fn vault_census(vault: &FlatStorage) -> Result<Vec<(String, usize, u64)>, St
 
 /// An entry's kind for [`vault_census`].
 fn signature(b: &[u8]) -> String {
-    if b.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
-        return "zstd".into();
-    }
     if b.len() < 80 && b.first() == Some(&b'"') && b.last() == Some(&b'"') {
         return "etag".into();
     }
@@ -1116,7 +1080,7 @@ impl mahere_engine::ink::UserStore for VaultUser {
     }
 }
 
-/// The desktop's ink, selections and areas from before they lived in the vault (plain files under `dir`: a cell each by its hex name, or its older base64url name, `.vsf` or `.vsf.zst`; areas under `areas/`), brought into the store under the person and the files removed. Only once attested: before, the store holds in RAM and the files would be lost with the session. How many came in.
+/// The desktop's ink, selections and areas from before they lived in the vault (plain files under `dir`: a cell each by its hex name, or its older base64url name, `.vsf`; areas under `areas/`), brought into the store under the person and the files removed. Only once attested: before, the store holds in RAM and the files would be lost with the session. How many came in.
 pub fn adopt_user_files(store: &Arc<Store>, dir: &std::path::Path) -> usize {
     use mahere_engine::areas::AreaStore;
     use mahere_engine::ink::UserStore;
@@ -1132,7 +1096,7 @@ pub fn adopt_user_files(store: &Arc<Store>, dir: &std::path::Path) -> usize {
                 continue;
             }
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-            let key = mahere_tiles::CellKey::from_file_name(name).or_else(|| mahere_tiles::CellKey::from_name(name.trim_end_matches(".zst").trim_end_matches(".vsf")));
+            let key = mahere_tiles::CellKey::from_file_name(name).or_else(|| mahere_tiles::CellKey::from_name(name.trim_end_matches(".vsf")));
             let (Some(key), Ok(bytes)) = (key, std::fs::read(&path)) else { continue };
             user.put(key, &bytes);
             let _ = std::fs::remove_file(&path);

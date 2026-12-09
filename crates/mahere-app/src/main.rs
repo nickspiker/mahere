@@ -1450,23 +1450,19 @@ fn main() {
 struct DirAreas(std::path::PathBuf);
 
 impl DirAreas {
-    /// An area's file: VSF, its planes coded inside (Nick 2026-11-21); `old` the name it had while areas were zstd around VSF.
-    fn path(&self, name: &str, old: bool) -> std::path::PathBuf {
-        self.0.join(format!("{}.vsf{}", name.replace(' ', "-"), if old { ".zst" } else { "" }))
+    /// An area's file: VSF, its planes coded inside (Nick 2026-11-21).
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.0.join(format!("{}.vsf", name.replace(' ', "-")))
     }
 }
 
 impl mahere_engine::areas::AreaStore for DirAreas {
     fn put(&self, name: &str, bytes: &[u8]) {
-        if std::fs::write(self.path(name, false), bytes).is_ok() {
-            // Written anew: the file it had in the old form goes, or the area would load twice.
-            let _ = std::fs::remove_file(self.path(name, true));
-        }
+        let _ = std::fs::write(self.path(name), bytes);
     }
 
     fn delete(&self, name: &str) {
-        let _ = std::fs::remove_file(self.path(name, false));
-        let _ = std::fs::remove_file(self.path(name, true));
+        let _ = std::fs::remove_file(self.path(name));
     }
 
     fn load_all(&self) -> Vec<Vec<u8>> {
@@ -1493,7 +1489,7 @@ impl mahere_engine::ink::UserStore for DirUser {
         let _ = std::fs::remove_file(self.path(key));
     }
 
-    /// Every cell here; one still under its bucket name (before 2026-10-25), or named .vsf.zst (before 2026-11-21, though never zstd inside), is renamed to the case-free .vsf one as it is read.
+    /// Every cell here; one still under its bucket name (before 2026-10-25) is renamed to the case-free .vsf one as it is read.
     fn load_all(&self) -> Vec<(mahere_tiles::CellKey, Vec<u8>)> {
         let Ok(dir) = std::fs::read_dir(&self.0) else { return Vec::new() };
         dir.flatten()
@@ -1501,14 +1497,9 @@ impl mahere_engine::ink::UserStore for DirUser {
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().to_string();
                 let key = match mahere_tiles::CellKey::from_file_name(&name) {
-                    Some(k) => {
-                        if name.ends_with(".zst") {
-                            let _ = std::fs::rename(e.path(), self.path(k));
-                        }
-                        k
-                    }
+                    Some(k) => k,
                     None => {
-                        let k = mahere_tiles::CellKey::from_name(name.trim_end_matches(".zst"))?;
+                        let k = mahere_tiles::CellKey::from_name(&name)?;
                         let _ = std::fs::rename(e.path(), self.path(k));
                         k
                     }

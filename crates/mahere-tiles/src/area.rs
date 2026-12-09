@@ -245,17 +245,13 @@ impl Area {
         }
     }
 
-    /// An area document: as [`Self::encode`] writes it, or as it was written before 2026-11-21 (zstd around the VSF, every plane in one `shape` section), which areas kept on a device and files already shared are; a device writes such an area again in today's form as it loads it, and this reader, all that is left of zstd here, goes once they have.
+    /// An area document, as [`Self::encode`] writes it. One from before 2026-11-21 (zstd around the VSF, never approved; compression is VSF's) is not read.
     pub fn decode(bytes: &[u8]) -> Option<Area> {
-        let raw = if bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) { zstd::decode_all(bytes).ok()? } else { bytes.to_vec() };
-        let (header, end) = vsf::VsfHeader::decode(&raw).map_err(|e| eprintln!("area header: {e:?}")).ok()?;
-        let sections = header.sections(&raw, end).map_err(|e| eprintln!("area sections: {e:?}")).ok()?;
+        let (header, end) = vsf::VsfHeader::decode(bytes).map_err(|e| eprintln!("area header: {e:?}")).ok()?;
+        let sections = header.sections(bytes, end).map_err(|e| eprintln!("area sections: {e:?}")).ok()?;
         let mut name = String::new();
         let mut created = 0i64;
         let mut depth = AREA_MAX_DEPTH;
-        let mut depths: Vec<u8> = Vec::new();
-        let mut cells: Vec<u64> = Vec::new();
-        let mut cov: Vec<u8> = Vec::new();
         let mut planes: Vec<(CellKey, CovCell)> = Vec::new();
         let mut fetched_at: Option<i64> = None;
         let mut fetched_bytes: Option<u64> = None;
@@ -278,9 +274,6 @@ impl Area {
                             pv = Some(t.data);
                         }
                     }
-                    ("shape", "depth", Some(VsfType::t_u3(t))) => depths = t.data,
-                    ("shape", "cell", Some(VsfType::t_u6(t))) => cells = t.data,
-                    ("shape", "cov", Some(VsfType::t_u3(t))) => cov = t.data,
                     ("device", "fetched", Some(VsfType::t_i6(t))) => fetched_at = t.data.first().copied(),
                     ("device", "bytes", Some(VsfType::t_u6(t))) => fetched_bytes = t.data.first().copied(),
                     _ => {}
@@ -292,15 +285,6 @@ impl Area {
                 }
                 planes.push((CellKey { depth: d, prefix: c >> (60 - 2 * d as u32) }, CovCell { cov: v }));
             }
-        }
-        // A document from before: every plane in the one `shape` section.
-        let n = depths.len().min(cells.len());
-        if cov.len() < n * TRI {
-            return None;
-        }
-        for i in 0..n {
-            let d = depths[i];
-            planes.push((CellKey { depth: d, prefix: cells[i] >> (60 - 2 * d as u32) }, CovCell { cov: cov[i * TRI..(i + 1) * TRI].to_vec() }));
         }
         let fetched = fetched_at.zip(fetched_bytes);
         Some(Area { name, created, depth: depth.clamp(AREA_MIN_DEPTH, AREA_MAX_DEPTH), cells: planes, fetched })

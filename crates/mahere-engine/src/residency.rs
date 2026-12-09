@@ -1352,7 +1352,7 @@ pub struct HttpStore {
     base: String,
     #[cfg(not(target_os = "ferros"))]
     agent: ureq::Agent,
-    /// The published layer this store fetches (`<base>/<layer>/<cell>.vsf`); None for a baked directory served as it is (`<base>/<cell>.vsf.zst`).
+    /// The published layer this store fetches (`<base>/<layer>/<cell>.vsf`); None for a baked directory served as it is (`<base>/<cell>.vsf`).
     layer: Option<mahere_tiles::publish::Layer>,
 }
 
