@@ -216,7 +216,7 @@ pub fn vault_key(parts: &[VsfType]) -> String {
 }
 
 fn name(s: &str) -> VsfType {
-    VsfType::d(s.to_string())
+    VsfType::d(vsf::Ascii::name(s))
 }
 
 fn session_key() -> String {
@@ -1196,8 +1196,10 @@ fn decode_names(data: &[u8]) -> Vec<String> {
             continue;
         }
         for f in s.fields {
-            if let Some(VsfType::x(n) | VsfType::a(n)) = f.values.into_iter().next() {
-                out.push(n);
+            match f.values.into_iter().next() {
+                Some(VsfType::x(n)) => out.push(n),
+                Some(VsfType::a(n)) => out.push(n.to_string()),
+                _ => {}
             }
         }
     }
@@ -1411,7 +1413,8 @@ pub mod themes {
         }
         let get = |s: &str, f: &str| fields.get(&(s.to_string(), f.to_string()));
         let theme_name = match get("theme", "name")? {
-            VsfType::x(s) | VsfType::a(s) => s.clone(),
+            VsfType::x(s) => s.clone(),
+            VsfType::a(s) => s.to_string(),
             _ => return None,
         };
         let layers = match get("theme", "layers")? {
@@ -1473,7 +1476,8 @@ pub mod themes {
             label_look: get("labels", "look").and_then(floats_of).filter(|v| v.len() == 4).map_or(mahere_engine::theme::LABEL_LOOK, |v| [v[0], v[1], v[2], v[3]]),
             label_amount: get("labels", "amount").and_then(floats_of).filter(|v| v.len() == 2).map_or(mahere_engine::theme::LABEL_AMOUNT, |v| [v[0], v[1]]),
             label_font: match get("labels", "font") {
-                Some(VsfType::x(f)) | Some(VsfType::a(f)) if mahere_engine::theme::LABEL_FONTS.contains(&f.as_str()) => f.clone(),
+                Some(VsfType::x(f)) if mahere_engine::theme::LABEL_FONTS.contains(&f.as_str()) => f.clone(),
+                Some(VsfType::a(f)) if mahere_engine::theme::LABEL_FONTS.contains(&&**f) => f.to_string(),
                 _ => mahere_engine::theme::LABEL_FONTS[0].to_string(),
             },
         })
@@ -1508,8 +1512,10 @@ pub mod themes {
             for f in s.fields {
                 if f.name == "names" {
                     for v in f.values {
-                        if let VsfType::x(n) | VsfType::a(n) = v {
-                            out.push(n);
+                        match v {
+                            VsfType::x(n) => out.push(n),
+                            VsfType::a(n) => out.push(n.to_string()),
+                            _ => {}
                         }
                     }
                 }

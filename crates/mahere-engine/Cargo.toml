@@ -11,7 +11,7 @@ mahere-coord = { path = "../mahere-coord" }
 mahere-tiles = { path = "../mahere-tiles" }
 rayon = "1"
 rustc-hash = "2"
-vsf = { version = "0.10" }
+vsf = { version = "0.11" }
 
 # The bucket over HTTPS. ferros (docs/STD-TARGET.md in the ferros repo) has no TLS and no std sockets: there the bucket is reached over plain HTTP through the connections Mahere's ferros shell dials over the ip server (plain_http, mahere-ferros), and ureq is not built.
 [target.'cfg(not(target_os = "ferros"))'.dependencies]

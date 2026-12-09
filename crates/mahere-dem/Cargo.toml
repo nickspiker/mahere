@@ -11,4 +11,4 @@ flate2 = "1"
 tiff = "0.9"
 las = { version = "0.11", features = ["laz"] }
 rayon = "1"
-vsf = { version = "0.10" }
+vsf = { version = "0.11" }

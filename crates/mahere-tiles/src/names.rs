@@ -205,7 +205,8 @@ impl NameCell {
         };
         let text = |name: &str| -> Vec<String> {
             match first(name) {
-                Some(VsfType::x(s) | VsfType::a(s)) => s.split('\n').map(str::to_string).collect(),
+                Some(VsfType::x(s)) => s.split('\n').map(str::to_string).collect(),
+                Some(VsfType::a(s)) => s.split('\n').map(str::to_string).collect(),
                 _ => Vec::new(),
             }
         };

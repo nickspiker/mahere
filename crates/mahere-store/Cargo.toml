@@ -7,12 +7,12 @@ repository.workspace = true
 description = "mahere's on-device database: session, tracks (and soon tiles) on the kete/manifestus crash-proof vault"
 
 [dependencies]
-kete = { version = "0.0.5" }
+kete = { version = "0.0.6" }
 mahere-engine = { path = "../mahere-engine" }
 mahere-tiles = { path = "../mahere-tiles" }
 mahere-coord = { path = "../mahere-coord" }
 blake3 = "1"
-vsf = { version = "0.10" }
+vsf = { version = "0.11" }
 rand = "0.8"
 mahere-panel = { path = "../mahere-panel" }
 
@@ -32,6 +32,6 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("ferros"
 
 # The machine's own device secret and the session Photon leaves for the stack's apps (a desktop's vault and its person, 2026-10-22).
 [target.'cfg(not(any(target_os = "android", target_os = "ferros")))'.dependencies]
-tohu = { version = "0.0.3" }
+tohu = { version = "0.0.4" }
 # The fleet: device key, fleet key recovery and the fleet-shared state Photon's settings ride (sync.rs).
-fgtw = { version = "0.0.2" }
+fgtw = { version = "0.0.3" }

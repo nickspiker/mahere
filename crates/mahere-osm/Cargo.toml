@@ -10,4 +10,4 @@ description = "mahere's OSM ingest boundary: .osm.pbf dies here, mahere coordina
 mahere-coord = { path = "../mahere-coord" }
 osmpbf = "0.3"
 shapefile = "0.9"
-vsf = { version = "0.10" }
+vsf = { version = "0.11" }

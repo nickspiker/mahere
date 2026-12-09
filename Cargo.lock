@@ -1153,9 +1153,9 @@ source = "git+file:///mnt/Harbor/Code/ferros?rev=87f4ac83#87f4ac83dd9112a1137e6b
 
 [[package]]
 name = "fgtw"
-version = "0.0.2"
+version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0a8c5ec0be57032b86953b62cb5420e74797a0cc5387e8dcd77f8f93d623efb"
+checksum = "9a72f4594546a9cf8fa9470256914d5274509477d1cd0a784470086649c5ef51"
 dependencies = [
  "blake3",
  "chacha20poly1305 0.11.0",
@@ -1165,6 +1165,7 @@ dependencies = [
  "fn-dsa-vrfy",
  "num-bigint",
  "rand",
+ "rand_chacha",
  "voca",
  "vsf",
  "x25519-dalek",
@@ -1207,9 +1208,9 @@ dependencies = [
 
 [[package]]
 name = "fluor"
-version = "0.0.7"
+version = "0.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa627b2a4b9e564e45d56ee8b4b116623fe4c43b2fa4ccd4c3e16da12c0014d0"
+checksum = "6a5d2b1b7da644b2a8d6f2387c29a83913410d823c75cb4ea49f1783f63887ce"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1738,9 +1739,9 @@ dependencies = [
 
 [[package]]
 name = "ihi"
-version = "0.0.48"
+version = "0.0.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e820ef1c51d912e9c78a84cf71319ee3b758c66a264c96bdd2c8d6f2ab4c6969"
+checksum = "e17f0d8d639aeb94267afb22d2874011d2d78b82d17e630f8653345030f655dd"
 dependencies = [
  "blake3",
  "i256",
@@ -1908,9 +1909,9 @@ dependencies = [
 
 [[package]]
 name = "kete"
-version = "0.0.5"
+version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44bf405ec9a30889a85b9b090eaafbcc9b14f58e0c92f510984a42860b6a13b6"
+checksum = "61f8047515b2e1f1fc99878ff128d48cbf5c9f002dfe7e5f64d87a95a90df0f7"
 dependencies = [
  "blake3",
  "chacha20poly1305 0.11.0",
@@ -2226,9 +2227,9 @@ dependencies = [
 
 [[package]]
 name = "manifestus"
-version = "0.0.5"
+version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3845f3d551546608aa83b4ab90269ee3a894edab081cd3c6ccf7413563055d5d"
+checksum = "aab6cbc5879fc2bdec89d7a9760d26d3c8bbde883af42bc9afb1fcd259448baf"
 dependencies = [
  "blake3",
  "hashbrown 0.15.5",
@@ -4074,15 +4075,16 @@ checksum = "c7c4ceeeca15c8384bbc3e011dbd8fccb7f068a440b752b7d9b32ceb0ca0e2e8"
 
 [[package]]
 name = "tohu"
-version = "0.0.3"
+version = "0.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d50206f52e870b9b5303bbe1836efafcab7ee90566112531a1e9cfb659a51d7"
+checksum = "476609b627c44f9389e2f5bcec13a3b1a3fb42b12ddb101a228343217db3f739"
 dependencies = [
  "base64",
  "blake3",
  "chacha20poly1305 0.11.0",
  "ihi",
  "jni 0.21.1",
+ "libc",
  "rand",
  "vsf",
 ]
@@ -4290,9 +4292,9 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voca"
-version = "0.0.0"
+version = "0.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e8d8f24210692b23219676beb53b7a9a24062db6b1e0e5d1795919d861be0e8"
+checksum = "105314fdf33bc5c15e1752e389af7f5ac2ab095033b925181a4f2a942d5d1888"
 dependencies = [
  "num-bigint",
  "num-integer",
@@ -4301,9 +4303,9 @@ dependencies = [
 
 [[package]]
 name = "vsf"
-version = "0.10.2"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee202daf22bcd6b1e9bf99b2884c9f093a25c5eb1770e1b07bc2b098e0f00f44"
+checksum = "f18ba44f3863cb085be8eb8ceb575758ded3febefce709e9e08c036155142af9"
 dependencies = [
  "aes-gcm",
  "bitvec",

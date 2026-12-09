@@ -15,14 +15,14 @@ mahere-update = { path = "../mahere-update" }
 
 # The fluor shell the platform hosts the app in: Android's (JNI, ANativeWindow), ferros's (the display server's app surface and the touch server; turned on from the build's command line until a published fluor has it, ferros tools/mahere-build.sh), the desktop's for a host build of the workspace.
 [target.'cfg(target_os = "android")'.dependencies]
-fluor = { version = "0.0.7", features = ["host-android"] }
+fluor = { version = "0.0.8", features = ["host-android"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "ferros")'.dependencies]
-fluor = { version = "0.0.7", default-features = false, features = ["std", "text", "icon", "rayon", "simd"] }
+fluor = { version = "0.0.8", default-features = false, features = ["std", "text", "icon", "rayon", "simd"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ferros")))'.dependencies]
-fluor = { version = "0.0.7", features = ["host-winit"] }
+fluor = { version = "0.0.8", features = ["host-winit"] }
 
 # target_os = "ferros" is a device running ferros, as a process of its kernel (a JSON target, docs/STD-TARGET.md in the ferros repo): rustc does not know the name, so the cfg is declared here.
 [lints.rust]

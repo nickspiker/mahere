@@ -264,7 +264,8 @@ impl Area {
             for f in s.fields {
                 let v = f.values.into_iter().next();
                 match (s.name.as_str(), f.name.as_str(), v) {
-                    ("area", "name", Some(VsfType::x(t) | VsfType::a(t))) => name = t,
+                    ("area", "name", Some(VsfType::x(t))) => name = t,
+                    ("area", "name", Some(VsfType::a(t))) => name = t.to_string(),
                     ("area", "created", Some(VsfType::t_i6(t))) => created = t.data.first().copied().unwrap_or(0),
                     ("area", "depth", Some(VsfType::u(d, _))) => depth = d as u8,
                     ("area", "depth", Some(VsfType::u3(d))) => depth = d,

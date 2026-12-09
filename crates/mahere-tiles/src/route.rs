@@ -675,7 +675,8 @@ impl RouteCell {
         let n = osm.len();
         let (class, uses, speed, oneway, layer) = (u8s("class"), u8s("uses"), u8s("speed"), u8s("oneway"), u8s("layer"));
         let names: Vec<String> = match first("name") {
-            Some(VsfType::x(s) | VsfType::a(s)) => s.split('\n').map(str::to_string).collect(),
+            Some(VsfType::x(s)) => s.split('\n').map(str::to_string).collect(),
+            Some(VsfType::a(s)) => s.split('\n').map(str::to_string).collect(),
             _ => vec![String::new(); n],
         };
         if [class.len(), uses.len(), speed.len(), oneway.len(), layer.len(), names.len()].iter().any(|&l| l != n) {
