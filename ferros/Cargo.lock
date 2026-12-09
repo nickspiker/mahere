@@ -1167,7 +1167,7 @@ dependencies = [
  "rand",
  "rand_chacha",
  "voca",
- "vsf 0.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "vsf",
  "x25519-dalek",
 ]
 
@@ -1231,7 +1231,7 @@ dependencies = [
  "softbuffer",
  "swash",
  "unicode-script",
- "vsf 0.11.0",
+ "vsf",
  "wgpu",
  "wide",
  "windows 0.58.0",
@@ -1926,7 +1926,7 @@ dependencies = [
  "manifestus",
  "rand",
  "tohu 0.0.4",
- "vsf 0.11.0",
+ "vsf",
 ]
 
 [[package]]
@@ -2097,7 +2097,7 @@ dependencies = [
  "las",
  "rayon",
  "tiff 0.9.1",
- "vsf 0.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "vsf",
 ]
 
 [[package]]
@@ -2122,7 +2122,7 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.3",
  "ureq",
- "vsf 0.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "vsf",
 ]
 
 [[package]]
@@ -2164,7 +2164,7 @@ dependencies = [
  "mahere-coord",
  "osmpbf",
  "shapefile",
- "vsf 0.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "vsf",
 ]
 
 [[package]]
@@ -2174,7 +2174,7 @@ dependencies = [
  "fluor",
  "mahere-engine",
  "mahere-tiles",
- "vsf 0.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "vsf",
 ]
 
 [[package]]
@@ -2191,7 +2191,7 @@ dependencies = [
  "rand",
  "tohu 0.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
  "ureq",
- "vsf 0.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "vsf",
  "zstd",
 ]
 
@@ -2206,7 +2206,7 @@ dependencies = [
  "rayon",
  "tiff 0.9.1",
  "ureq",
- "vsf 0.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "vsf",
  "zstd",
 ]
 
@@ -2217,7 +2217,7 @@ dependencies = [
  "blake3",
  "ed25519-dalek",
  "ureq",
- "vsf 0.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "vsf",
 ]
 
 [[package]]
@@ -2236,7 +2236,7 @@ dependencies = [
  "blake3",
  "hashbrown 0.15.5",
  "libc",
- "vsf 0.11.0",
+ "vsf",
 ]
 
 [[package]]
@@ -4086,7 +4086,7 @@ dependencies = [
  "jni 0.21.1",
  "libc",
  "rand",
- "vsf 0.11.0",
+ "vsf",
 ]
 
 [[package]]
@@ -4102,7 +4102,7 @@ dependencies = [
  "jni 0.21.1",
  "libc",
  "rand",
- "vsf 0.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "vsf",
 ]
 
 [[package]]
@@ -4329,26 +4329,6 @@ dependencies = [
 [[package]]
 name = "vsf"
 version = "0.11.0"
-dependencies = [
- "bitvec",
- "blake3",
- "chrono",
- "colored",
- "ed25519-dalek",
- "hex",
- "i256",
- "libm",
- "num-complex",
- "num-traits",
- "spin",
- "unicode-normalization",
-]
-
-[[package]]
-name = "vsf"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f18ba44f3863cb085be8eb8ceb575758ded3febefce709e9e08c036155142af9"
 dependencies = [
  "aes-gcm",
  "bitvec",
