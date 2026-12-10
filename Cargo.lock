@@ -1147,6 +1147,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferros_gpuq"
+version = "0.1.0"
+
+[[package]]
 name = "ferros_theme"
 version = "0.1.0"
 source = "git+file:///mnt/Harbor/Code/ferros?rev=87f4ac83#87f4ac83dd9112a1137e6b02947667733d3ab71f"
@@ -1621,7 +1625,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.58.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -2041,7 +2045,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "mahere-android"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "fluor",
  "jni 0.21.1",
@@ -2065,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-app"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "bytemuck",
  "fluor",
@@ -2083,11 +2087,11 @@ dependencies = [
 
 [[package]]
 name = "mahere-coord"
-version = "0.7.39"
+version = "0.7.40"
 
 [[package]]
 name = "mahere-dem"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "flate2",
  "las",
@@ -2098,7 +2102,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-device"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "fluor",
  "libc",
@@ -2111,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-engine"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "mahere-coord",
  "mahere-tiles",
@@ -2123,8 +2127,9 @@ dependencies = [
 
 [[package]]
 name = "mahere-ferros"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
+ "ferros_gpuq",
  "ferros_theme",
  "fluor",
  "getrandom 0.2.17",
@@ -2140,7 +2145,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-gpu"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "bytemuck",
  "mahere-engine",
@@ -2155,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-osm"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "mahere-coord",
  "osmpbf",
@@ -2165,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-panel"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "fluor",
  "mahere-engine",
@@ -2175,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-store"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "blake3",
  "fgtw",
@@ -2192,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-tiles"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "mahere-coord",
  "mahere-dem",
@@ -2206,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-update"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -3921,7 +3926,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.61.2",

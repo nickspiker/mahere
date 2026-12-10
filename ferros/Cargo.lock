@@ -203,7 +203,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "x11rb",
 ]
 
@@ -1116,7 +1116,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1145,6 +1145,10 @@ checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
 ]
+
+[[package]]
+name = "ferros_gpuq"
+version = "0.1.0"
 
 [[package]]
 name = "ferros_theme"
@@ -1619,7 +1623,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.58.0",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -2045,7 +2049,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mahere-android"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "fluor",
  "jni 0.21.1",
@@ -2069,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-app"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "bytemuck",
  "fluor",
@@ -2087,11 +2091,11 @@ dependencies = [
 
 [[package]]
 name = "mahere-coord"
-version = "0.7.39"
+version = "0.7.40"
 
 [[package]]
 name = "mahere-dem"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "flate2",
  "las",
@@ -2102,7 +2106,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-device"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "fluor",
  "libc",
@@ -2115,7 +2119,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-engine"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "mahere-coord",
  "mahere-tiles",
@@ -2127,8 +2131,9 @@ dependencies = [
 
 [[package]]
 name = "mahere-ferros"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
+ "ferros_gpuq",
  "ferros_theme",
  "fluor",
  "getrandom 0.2.17",
@@ -2144,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-gpu"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "bytemuck",
  "mahere-engine",
@@ -2159,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-osm"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "mahere-coord",
  "osmpbf",
@@ -2169,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-panel"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "fluor",
  "mahere-engine",
@@ -2179,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-store"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "blake3",
  "fgtw",
@@ -2196,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-tiles"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "mahere-coord",
  "mahere-dem",
@@ -2210,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-update"
-version = "0.7.39"
+version = "0.7.40"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -3470,7 +3475,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3923,10 +3928,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4729,7 +4734,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

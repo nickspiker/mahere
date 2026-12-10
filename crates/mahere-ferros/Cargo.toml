@@ -21,6 +21,8 @@ mahere-panel = { path = "../mahere-panel" }
 rayon = "1"
 # The map's compose as a GPU kernel, recorded and compiled on the device (src/kernel.rs, src/gpu.rs): ferros's own Valhall recorder. Not published: the workspace patches it to the ferros checkout beside this one, the ferros build to its own.
 valhall = { version = "0.1.0", features = ["ssa"] }
+# The GPU service's requests as the service reads them (ferros crates/gpuq request.rs): the run's bytes written by the same code that reads them, so a change to the wire (2026-12-09: ops 1 and 2 retired for 9 and 10) reaches Mahere at its next build instead of being refused on the device.
+ferros_gpuq = "0.1.0"
 # fluor's host-ferros is turned on from the build's command line until a published fluor has it.
 fluor = { version = "0.0.8", default-features = false, features = ["std", "text", "icon", "rayon", "simd"] }
 # The device's themes (preference 5), the one table every kist's look is drawn from (ferros 8c6f2b51, owner 2026-11-20): plain data, from the ferros repository at forge's commit, since the ferros checkout beside this one may be behind it.
@@ -31,6 +33,7 @@ getrandom = { version = "0.2", features = ["custom"] }
 # The kernel's host tests: its words run in valhall's emulator.
 [dev-dependencies]
 valhall = { version = "0.1.0", features = ["ssa", "sim"] }
+ferros_gpuq = "0.1.0"
 mahere-engine = { path = "../mahere-engine" }
 mahere-tiles = { path = "../mahere-tiles" }
 mahere-panel = { path = "../mahere-panel" }

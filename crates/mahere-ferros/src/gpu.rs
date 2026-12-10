@@ -549,7 +549,7 @@ impl GpuMap {
             Some(s) => s[region].1,
             None => ARENA_VA + (lay.regions[region] + lay.frame_at) as u64,
         };
-        let msg = Self::message(k, code_at, frame, Self::layer_va(&lay), (w * h).div_ceil(16) as u32);
+        let msg = kernel::run_request(k, code_at as u64, &[frame, ARENA_VA, Self::layer_va(&lay)], (w * h).div_ceil(16) as u32);
         let (words, nodes) = (k.words.len(), k.kept);
         let t7 = std::time::Instant::now();
         let s = &mut self.stats;
@@ -588,7 +588,7 @@ impl GpuMap {
             Some(s) => s[region].1,
             None => ARENA_VA + (lay.regions[region] + lay.frame_at) as u64,
         };
-        let msg = Self::message(k, code_at, frame, Self::layer_va(&lay), (w * h).div_ceil(16) as u32);
+        let msg = kernel::run_request(k, code_at as u64, &[frame, ARENA_VA, Self::layer_va(&lay)], (w * h).div_ceil(16) as u32);
         let (words, nodes) = (k.words.len(), k.kept);
         let d = |a: std::time::Instant, b: std::time::Instant| (b - a).as_micros() as u64;
         self.stats.overlay_us += d(t0, t1);
@@ -729,27 +729,6 @@ impl GpuMap {
         self.stats.overlay_parts[2] += us(t2, std::time::Instant::now());
         self.stats.overlays += 1;
         self.stats.summed += b.area() as u64;
-    }
-
-    /// The GPU service's message for the kernel over `groups` workgroups of 16: its words at the arena offset `code_at`, uniform 0 the frame and 1 the arena, then its constants.
-    fn message(k: &valhall::ssa::Compiled, code_at: usize, frame: u64, layer: u64, groups: u32) -> Vec<u8> {
-        let mut msg = Vec::with_capacity(18 + 8 * 64 + 16);
-        msg.push(1u8);
-        msg.extend_from_slice(&(0x1000u16 | if k.regs64 { 0x8000 } else { 0 }).to_le_bytes());
-        msg.extend_from_slice(&(code_at as u32).to_le_bytes());
-        msg.extend_from_slice(&(k.words.len() as u16).to_le_bytes());
-        msg.extend_from_slice(&groups.to_le_bytes());
-        msg.extend_from_slice(&1u32.to_le_bytes());
-        let addrs = [frame, ARENA_VA, layer];
-        msg.push((addrs.len() + k.consts.len()) as u8);
-        for a in addrs.iter().chain(k.consts.iter()) {
-            msg.extend_from_slice(&a.to_le_bytes());
-        }
-        for name in [&b"mahere"[..], b"map"] {
-            msg.push(name.len() as u8);
-            msg.extend_from_slice(name);
-        }
-        msg
     }
 }
 

@@ -339,6 +339,23 @@ pub struct Smash {
     pub bake: Option<Bake>,
 }
 
+/// The GPU service's run of kernel `k` over `groups` workgroups of 16 (op 10, ferros_gpuq::request, written by the code the service reads it with): its words at the arena offset `code_at`, the uniforms `addrs` (the frame, the arena, the layer) and then its constants, then the labels.
+/// Until 2026-12-09 Mahere wrote op 1 by hand with the word count as a u16; ordinal 14's service refuses that, and 0.7.39 fell back to the CPU at its first frame.
+pub fn run_request(k: &ssa::Compiled, code_at: u64, addrs: &[u64], groups: u32) -> Vec<u8> {
+    use ferros_gpuq::request;
+    let code = request::Code { preload: 0x1000 | if k.regs64 { 0x8000 } else { 0 }, at: code_at, words: k.words.len() as u64 };
+    let mut msg = vec![0u8; request::RUN_HEAD];
+    request::run_head(&code, (groups, 1), (addrs.len() + k.consts.len()) as u8, &mut msg);
+    for a in addrs.iter().chain(k.consts.iter()) {
+        msg.extend_from_slice(&a.to_le_bytes());
+    }
+    for name in [&b"mahere"[..], b"map"] {
+        msg.push(name.len() as u8);
+        msg.extend_from_slice(name);
+    }
+    msg
+}
+
 /// [`recording_smash`] compiled, for the host's tests.
 #[cfg(test)]
 pub fn record_smash_for_tests(s: &Smash) -> ssa::Compiled {

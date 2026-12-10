@@ -1172,3 +1172,25 @@ fn the_overlay_folded_over_the_kept_map_draws_the_full_frame() {
     assert!(again == surface(&kernel::record(&full), &second, w, h), "a second overlay folded over the kept map is not its full frame");
     assert!(again != plain, "the second overlay changed nothing");
 }
+
+/// The map's run as the GPU service reads it (2026-12-09: 0.7.39 sent the retired op 1 and ordinal 14 refused it): op 10, read back whole by the service's own reader, its code, grid and uniforms as given, the labels after.
+#[test]
+fn run_request_is_the_services_op_10() {
+    use valhall::ssa;
+    use ferros_gpuq::request;
+    ssa::begin();
+    ssa::reserve(2);
+    ssa::uniform_slots(64);
+    let i = ssa::gid();
+    ssa::store_at(kernel::SLOT_FRAME, i, 2, 0, i);
+    let k = ssa::compile();
+    let addrs = [1u64 << 40, 1 << 41, 1 << 42];
+    let msg = kernel::run_request(&k, 1 << 20, &addrs, 1 << 10);
+    assert_eq!(msg[0], request::OP_RUN);
+    let (code, groups, n) = request::run_read(&msg).expect("the service reads the run");
+    assert_eq!((code.preload & 0x7FFF, code.at, code.words, groups, n), (0x1000, 1 << 20, k.words.len() as u64, (1 << 10, 1), addrs.len() + k.consts.len()));
+    for (j, a) in addrs.iter().chain(k.consts.iter()).enumerate() {
+        assert_eq!(request::run_uniform(&msg, j), *a);
+    }
+    assert_eq!(&msg[request::RUN_HEAD + 8 * n..], b"\x06mahere\x03map");
+}
