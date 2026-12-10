@@ -203,7 +203,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "x11rb",
 ]
 
@@ -643,7 +643,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "117725a109d387c937a1533ce01b450cbde6b88abceea8473c4d7a85853cda3c"
 dependencies = [
  "lazy_static",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1116,7 +1116,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1619,7 +1619,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.58.0",
 ]
 
 [[package]]
@@ -2045,7 +2045,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mahere-android"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "fluor",
  "jni 0.21.1",
@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-app"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "bytemuck",
  "fluor",
@@ -2087,11 +2087,11 @@ dependencies = [
 
 [[package]]
 name = "mahere-coord"
-version = "0.7.38"
+version = "0.7.39"
 
 [[package]]
 name = "mahere-dem"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "flate2",
  "las",
@@ -2102,7 +2102,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-device"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "fluor",
  "libc",
@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-engine"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "mahere-coord",
  "mahere-tiles",
@@ -2127,7 +2127,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-ferros"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "ferros_theme",
  "fluor",
@@ -2144,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-gpu"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "bytemuck",
  "mahere-engine",
@@ -2159,7 +2159,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-osm"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "mahere-coord",
  "osmpbf",
@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-panel"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "fluor",
  "mahere-engine",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "mahere-store"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "blake3",
  "fgtw",
@@ -2192,12 +2192,11 @@ dependencies = [
  "tohu 0.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
  "ureq",
  "vsf",
- "zstd",
 ]
 
 [[package]]
 name = "mahere-tiles"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "mahere-coord",
  "mahere-dem",
@@ -2207,12 +2206,11 @@ dependencies = [
  "tiff 0.9.1",
  "ureq",
  "vsf",
- "zstd",
 ]
 
 [[package]]
 name = "mahere-update"
-version = "0.7.38"
+version = "0.7.39"
 dependencies = [
  "blake3",
  "ed25519-dalek",
@@ -3459,7 +3457,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3472,7 +3470,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3925,10 +3923,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4328,7 +4326,7 @@ dependencies = [
 
 [[package]]
 name = "vsf"
-version = "0.11.0"
+version = "0.11.2"
 dependencies = [
  "aes-gcm",
  "bitvec",
@@ -4731,7 +4729,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4913,15 +4911,6 @@ name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets 0.52.6",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets 0.52.6",
 ]
@@ -5371,34 +5360,6 @@ name = "zlib-rs"
 version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
-
-[[package]]
-name = "zstd"
-version = "0.13.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdb02c3132d251ab1606e9fc913a7da6c6ed08cc263df15edf082e1dc497d157"
-dependencies = [
- "zstd-safe",
-]
-
-[[package]]
-name = "zstd-safe"
-version = "7.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c8ea04668f5de8d8d51051714ba560c9536519cadcdb8829bba4fe2ad159b03"
-dependencies = [
- "zstd-sys",
-]
-
-[[package]]
-name = "zstd-sys"
-version = "2.1.2+zstd.1.5.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "481ada9c543b2323cbb7bbdbb5249177fbf0188ed959ed2c15e4b22421c84ed3"
-dependencies = [
- "cc",
- "pkg-config",
-]
 
 [[package]]
 name = "zune-core"
