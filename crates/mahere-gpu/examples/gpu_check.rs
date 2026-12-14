@@ -44,7 +44,7 @@ fn main() {
     };
     // The compass, the heading and the zoom below the safe circle's edge over their column, as the ferros shell sets them.
     if let Some((cx, cy, r)) = safe {
-        map.marks_top = mahere_panel::SafeCircle { cx, cy, r }.top_at(mahere_engine::MapCore::marks_left(w, h));
+        map.marks_top = mahere_panel::SafeCircle { cx, cy, r, top: true, bottom: true }.top_at(mahere_engine::MapCore::marks_left(w, h));
     }
     // MAHERE_THEME=n picks a built-in theme (its layers first, MAHERE_LAYERS over them).
     if let Some(t) = std::env::var("MAHERE_THEME").ok().and_then(|s| s.parse::<usize>().ok()) {
@@ -142,7 +142,7 @@ fn main() {
     if std::env::var_os("MAHERE_PRESS").is_some() || panel_mode == "1" || panel_mode == "closed" || panel_mode == "themes" || panel_mode == "pen" || panel_mode == "areas" || panel_mode == "area" || panel_mode == "updates" || panel_mode == "tracks" || panel_mode == "track" {
         let mut panel = mahere_panel::Panel::new();
         if let Some((cx, cy, r)) = safe {
-            let c = mahere_panel::SafeCircle { cx, cy, r };
+            let c = mahere_panel::SafeCircle { cx, cy, r, top: true, bottom: true };
             panel.set_safe(Some(c));
             // The circle's compass bead shows the bearing, as on ferros.
             map.marks = false;

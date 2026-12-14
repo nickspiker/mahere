@@ -154,9 +154,20 @@ pub struct SafeCircle {
     pub cx: f32,
     pub cy: f32,
     pub r: f32,
+    /// The frame outside the circle above its centre is the system's (the console's circles; gone in full screen).
+    pub top: bool,
+    /// The frame outside the circle below its centre is the system's (the helm's wedges).
+    pub bottom: bool,
 }
 
 impl SafeCircle {
+    /// Whether the frame's point (x, y) is the system's: outside the circle, on a half the system holds (fluor `SafeArea::contains`, the other way round).
+    pub fn holds(&self, x: f32, y: f32) -> bool {
+        let (dx, dy) = (x - self.cx, y - self.cy);
+        let held = if y < self.cy { self.top } else { self.bottom };
+        held && dx * dx + dy * dy > self.r * self.r
+    }
+
     /// The circle's top edge over column `x`. The circle is wider than any phone's frame (its diameter the frame's height less the cutout), so every column of the frame meets it.
     pub fn top_at(&self, x: f32) -> f32 {
         self.cy - (self.r * self.r - (x - self.cx) * (x - self.cx)).sqrt()
@@ -1095,6 +1106,11 @@ impl Panel {
             self.safe = safe;
             self.dirty = true;
         }
+    }
+
+    /// ferros's safe circle as the host last told it, for the labeller to keep the names off the system's controls ([`labels::Labeller::keep_clear`]).
+    pub fn safe(&self) -> Option<SafeCircle> {
+        self.safe
     }
 
     /// The lowest row a box over columns `x0..x1` may reach and keep both its bottom corners inside the safe circle (the frame's bottom without one): the higher of the two columns' edges, for the same reason.

@@ -387,6 +387,8 @@ struct LabelJob {
     fonts: Option<std::sync::Arc<crate::fonts::FontPacks>>,
     /// The screen the host's controls cover: taken before any name.
     keep_out: Vec<[f32; 4]>,
+    /// ferros's safe circle: no name where the system's controls are (outside it, on a half the system holds).
+    safe: Option<crate::SafeCircle>,
 }
 
 /// The worker's side: the text renderer, the master atlas, the advances measured, the last layout's names (placed first again), and the cells' names read so far.
@@ -427,6 +429,9 @@ pub struct Labeller {
     /// The screen the host's own controls cover (the open panel, the orb, the buttons, the compass: [`Labeller::set_keep_out`]), no label placed in it; and what the last layout asked was laid round.
     keep_out: Vec<[f32; 4]>,
     keep_asked: Vec<[f32; 4]>,
+    /// ferros's safe circle (the system's controls outside it, on the halves it holds: the console's circles at the top, the helm's wedges at the bottom), no label placed there; and what the last layout asked was laid round.
+    safe: Option<crate::SafeCircle>,
+    safe_asked: Option<crate::SafeCircle>,
     /// How many layouts have landed: a host that keeps a frame planned and waiting (ferros's GPU map) plans it again when this moves.
     landed: u64,
 }
@@ -444,13 +449,15 @@ struct Room {
     taken: Vec<bool>,
     /// The globe's disk on the screen (centre and radius, pixels): a letter whose centre lies off it is no place for a label. A label is kept as a point on the globe at its letters' middle, and a middle off the globe has no such point, so it was redrawn somewhere else, onto its neighbours, wherever names crowded the limb (2026-11-22, the Pro's globe: Bogotá over Ciudad de México, Shanghai over Chongqing).
     disk: (f32, f32, f32),
+    /// ferros's safe circle: a box with a corner on the system's controls is no place for a label.
+    safe: Option<crate::SafeCircle>,
 }
 
 impl Room {
-    fn new(w: usize, h: usize, cam: &mahere_engine::Camera) -> Room {
+    fn new(w: usize, h: usize, cam: &mahere_engine::Camera, safe: Option<crate::SafeCircle>) -> Room {
         let (cols, rows) = ((w as f32 / GRID).ceil() as usize + 1, (h as f32 / GRID).ceil() as usize + 1);
         let (cx, cy) = mahere_engine::Camera::centre(w, h);
-        Room { cols, rows, taken: vec![false; cols * rows], disk: (cx as f32, cy as f32, cam.radius() as f32) }
+        Room { cols, rows, taken: vec![false; cols * rows], disk: (cx as f32, cy as f32, cam.radius() as f32), safe }
     }
 
     fn cells(&self, b: [f32; 4]) -> Option<(usize, usize, usize, usize)> {
@@ -476,6 +483,12 @@ impl Room {
             let (dx, dy) = ((b[0] + b[2]) * 0.5 - self.disk.0, (b[1] + b[3]) * 0.5 - self.disk.1);
             if dx * dx + dy * dy > self.disk.2 * self.disk.2 {
                 return false;
+            }
+            // Off the system's controls: every corner the app's. The circle is convex, and a box across its centre's row is held on each half by its corners there, so its corners decide for all of it.
+            if let Some(s) = self.safe {
+                if s.holds(b[0], b[1]) || s.holds(b[2], b[1]) || s.holds(b[0], b[3]) || s.holds(b[2], b[3]) {
+                    return false;
+                }
             }
             let Some((x0, y0, x1, y1)) = self.cells(b) else { return true };
             (y0..=y1).all(|y| (x0..=x1).all(|x| !self.taken[y * self.cols + x]))
@@ -673,7 +686,7 @@ impl Labeller {
                 }
             })
             .expect("labels thread");
-        Labeller { tx, rx, shown: Lettering::default(), busy: false, asked: None, last: std::time::Instant::now(), fonts: None, fonts_laid: 0, font_asked: 0.0, landed: 0, keep_out: Vec::new(), keep_asked: Vec::new() }
+        Labeller { tx, rx, shown: Lettering::default(), busy: false, asked: None, last: std::time::Instant::now(), fonts: None, fonts_laid: 0, font_asked: 0.0, landed: 0, keep_out: Vec::new(), keep_asked: Vec::new(), safe: None, safe_asked: None }
     }
 
     /// The font packs to draw names in scripts the binary lacks (Nick 2026-10-16): a layout that needed one asks for it, and one arriving lays the view out again.
@@ -702,7 +715,7 @@ impl Labeller {
         let family = map.themes.get(map.theme).and_then(|t| mahere_engine::theme::LABEL_FONTS.iter().position(|f| *f == t.label_font)).unwrap_or(0) as u8;
         let key = Self::view_key(map, w, h);
         let names = map.layers().labels.then(|| map.name_job(w, h));
-        LabelJob { names, cam: map.cam, w, h, font, palette, look, amount, family, route: map.route_points().map_or(Vec::new(), |p| p.to_vec()), key, fonts: self.fonts.clone(), keep_out: self.keep_out.clone() }
+        LabelJob { names, cam: map.cam, w, h, font, palette, look, amount, family, route: map.route_points().map_or(Vec::new(), |p| p.to_vec()), key, fonts: self.fonts.clone(), keep_out: self.keep_out.clone(), safe: self.safe }
     }
 
     /// The screen the host's controls cover now ([`crate::Panel::label_keep_out`] and the compass, [`mahere_engine::MapCore::compass_box`]): the next layout places no name there, and a change lays the names out again.
@@ -715,6 +728,8 @@ impl Labeller {
         let mut k = panel.label_keep_out();
         k.push(map.compass_box(w, h));
         self.set_keep_out(k);
+        // On ferros the system's controls too (owner 2026-12-13: "the ferros great circle top/bottom helm/console should hide labels too").
+        self.safe = panel.safe();
     }
 
     /// Ask the worker for a layout when one is due: the view rests, the lettering is stale, none is running, and every cell is in or a second has passed since the last ask (so cells still arriving never hold the labels back). Never waits.
@@ -727,7 +742,7 @@ impl Labeller {
         }
         let key = Self::view_key(map, w, h);
         // The host's controls moving (the panel opening or closing) lays the names out again round them, as new fonts do.
-        let fonts_new = self.fonts_new() || (font - self.font_asked).abs() > 0.01 || self.keep_out != self.keep_asked;
+        let fonts_new = self.fonts_new() || (font - self.font_asked).abs() > 0.01 || self.keep_out != self.keep_asked || self.safe != self.safe_asked;
         if self.busy || !at_rest || (!fonts_new && (self.shown.drawn_for == Some(key) || self.asked == Some(key))) {
             return;
         }
@@ -742,6 +757,7 @@ impl Labeller {
             self.fonts_laid = self.fonts.as_ref().map_or(0, |f| f.arrived());
             self.font_asked = font;
             self.keep_asked = self.keep_out.clone();
+            self.safe_asked = self.safe;
         }
     }
 
@@ -891,7 +907,7 @@ impl Letterer {
         self.han = han;
         self.text.set_han(han);
         let gathered = t.elapsed();
-        let laid = self.layout(&texels, &job.cam, w, h, font, &previous, &job.keep_out);
+        let laid = self.layout(&texels, &job.cam, w, h, font, &previous, &job.keep_out, job.safe);
         let kept = self.keep(&laid, &job.cam, w, h);
         self.previous = kept.iter().map(|k| ident(&k.name)).collect();
         // The packs the names it shows need, fetched for the next layout; never those of names measured and left out.
@@ -1096,7 +1112,8 @@ impl Letterer {
         key
     }
 
-    fn layout(&mut self, texels: &NamedTexels, cam: &mahere_engine::Camera, w: usize, h: usize, font: f32, previous: &HashSet<u64>, keep_out: &[[f32; 4]]) -> Vec<Laid> {
+    #[allow(clippy::too_many_arguments)]
+    fn layout(&mut self, texels: &NamedTexels, cam: &mahere_engine::Camera, w: usize, h: usize, font: f32, previous: &HashSet<u64>, keep_out: &[[f32; 4]], safe: Option<crate::SafeCircle>) -> Vec<Laid> {
         enum Shape<'a> {
             Point([f32; 2]),
             Area(&'a [[f32; 2]]),
@@ -1137,7 +1154,7 @@ impl Letterer {
                 *e = (e.0.min((lo as f32 + 1.0).ln()), e.1.max((hi as f32 + 1.0).ln()));
             }
         }
-        let mut room = Room::new(w, h, cam);
+        let mut room = Room::new(w, h, cam, safe);
         // The host's controls hold their ground first: no name under the panel, the orb, the buttons or the compass (2026-11-22, the Pro: names showed through the open panel's rows).
         room.take(keep_out);
         let mut out = Vec::new();
@@ -1779,5 +1796,23 @@ mod tests {
             assert!(off < 1e-5 || PI - off < 1e-5, "map turned {phi}: the name turned {t}");
         }
         assert_eq!(Lettering::turn(&kept(CITY, false, 0.), 2.5), 0.);
+    }
+
+    /// On ferros no name goes where the system's controls are (owner 2026-12-13: "the ferros great circle top/bottom helm/console should hide labels too"): the Pro's 1344 x 2992 frame and its circle, a box in each top corner (the console's) and bottom corner (the helm's) refused, one inside the circle taken; in full screen the console's corners are the app's again, the helm's still not.
+    #[test]
+    fn no_name_on_the_system_controls() {
+        let cam = mahere_engine::Camera::new(47., -121., 1e6, 0.);
+        let pro = |top: bool| crate::SafeCircle { cx: 672., cy: 1555.28, r: 1436.72, top, bottom: true };
+        let (corner_top, corner_bottom, middle) = ([8., 8., 72., 40.], [8., 2950., 72., 2984.], [600., 1400., 760., 1440.]);
+        let room = Room::new(1344, 2992, &cam, Some(pro(true)));
+        assert!(!room.free(&[corner_top]));
+        assert!(!room.free(&[corner_bottom]));
+        assert!(room.free(&[middle]));
+        let full = Room::new(1344, 2992, &cam, Some(pro(false)));
+        assert!(full.free(&[corner_top]));
+        assert!(!full.free(&[corner_bottom]));
+        // No circle (the other hosts): the corners are the map's.
+        let bare = Room::new(1344, 2992, &cam, None);
+        assert!(bare.free(&[corner_top]) && bare.free(&[corner_bottom]));
     }
 }

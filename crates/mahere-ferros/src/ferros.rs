@@ -37,6 +37,8 @@ pub struct App {
     panel_pinching: bool,
     /// The device's theme as last followed (preference 5), None before the first frame.
     theme_seen: Option<u8>,
+    /// Which halves of the frame outside the circle the system holds (the display's word, `on_safe_area`; both until it comes, the controls up): no place name there.
+    held: (bool, bool),
 }
 
 /// A device theme as fluor's look, as ferros_fluor::look_of makes it (ferros 8c6f2b51; that crate's own path to fluor does not resolve from beside this tree, so its mapping is followed here, the table itself taken from ferros_theme): the words in its text colours, the controls in its button row, a field on its plane (black while typed in), and its ground, accent and ring.
@@ -71,7 +73,7 @@ impl App {
         if !v.radius.is_finite() || w <= 0.0 {
             return;
         }
-        let c = mahere_panel::SafeCircle { cx: w * 0.5 + v.dx as f32, cy: h * 0.5 + v.dy as f32, r: v.radius as f32 };
+        let c = mahere_panel::SafeCircle { cx: w * 0.5 + v.dx as f32, cy: h * 0.5 + v.dy as f32, r: v.radius as f32, top: self.held.0, bottom: self.held.1 };
         self.inner.panel.set_safe(Some(c));
         // The circle's compass bead shows the bearing: the map's own corner marks are not drawn.
         self.inner.map.marks = false;
@@ -179,6 +181,7 @@ impl FluorApp for App {
     fn on_safe_area(&mut self, area: SafeArea) {
         let (w, h) = (self.inner.w as f64, self.inner.h as f64);
         let (cx, cy, radius) = (area.cx as f64, area.cy as f64, area.r as f64);
+        self.held = (area.top, area.bottom);
         let moved = mahere_engine::set_view(mahere_engine::View { dx: cx - w * 0.5, dy: cy - h * 0.5, radius });
         println!("mahere: the display's safe area: centre ({cx}, {cy}), radius {radius}{}", if moved { "; the view moved to it" } else { ", where the view already was" });
         self.follow_safe();
@@ -384,7 +387,7 @@ pub fn run() {
         println!("mahere: the GPU's block taken as {} MiB at most (the spawn's input byte)", most >> 20);
     }
     // The GPU map letters the map from the labeller as the CPU raster does (`letters.rs`).
-    let mut app = App { inner, gpu: crate::gpu::GpuMap::open(GPU, LAYERS, SURFACE, SURFACE2, most), ticks: [0; 2], ticks_said: std::time::Instant::now(), heap_said: 0, scale_seen: None, panel_pinching: false, theme_seen: None };
+    let mut app = App { inner, gpu: crate::gpu::GpuMap::open(GPU, LAYERS, SURFACE, SURFACE2, most), ticks: [0; 2], ticks_said: std::time::Instant::now(), heap_said: 0, scale_seen: None, panel_pinching: false, theme_seen: None, held: (true, true) };
     // The GPU map's cells hold their planes in its slots, the CPU only those on their way in (`GPU_POOL_BUDGET`).
     if app.gpu.is_some() {
         app.inner.map.set_pool_budget(GPU_POOL_BUDGET);

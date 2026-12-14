@@ -1182,7 +1182,7 @@ mod tests {
     /// The Pro's frame and circle: the beads inside the circle at every scale from a quarter to four times, clear of each other and of the orb.
     #[test]
     fn the_beads_stay_inside_the_circle_at_every_scale() {
-        let c = SafeCircle { cx: 672., cy: 118.56 + 1436.72, r: 1436.72 };
+        let c = SafeCircle { cx: 672., cy: 118.56 + 1436.72, r: 1436.72, top: true, bottom: true };
         for ru in [0.25, 0.5, 1., 2., 4.] {
             let mut p = Panel::new();
             p.set_safe(Some(c));
@@ -1201,7 +1201,7 @@ mod tests {
     #[test]
     fn a_turn_snaps_by_halves_onto_the_next_page() {
         let mut p = Panel::new();
-        p.set_safe(Some(SafeCircle { cx: 672., cy: 1555.28, r: 1436.72 }));
+        p.set_safe(Some(SafeCircle { cx: 672., cy: 1555.28, r: 1436.72, top: true, bottom: true }));
         p.layout(1344, 2992);
         p.open = true;
         p.round.turn = -400.;
@@ -1235,7 +1235,7 @@ mod timing {
     #[ignore]
     fn paint_time_at_the_pros_size() {
         let mut p = Panel::new();
-        p.set_safe(Some(SafeCircle { cx: 672., cy: 1555.28, r: 1436.72 }));
+        p.set_safe(Some(SafeCircle { cx: 672., cy: 1555.28, r: 1436.72, top: true, bottom: true }));
         let r = Readouts { m_per_px: 2000., ..Default::default() };
         let ctl = Controls::default();
         let areas = AreasView::default();
@@ -1275,7 +1275,7 @@ pub enum LoadState {
 const STALLED: u32 = ink(0xE0_A0_40, 255);
 
 impl Panel {
-    /// The cells' state for the loading ring, or None when the view is in (the ring white all round); repaints only when it changes.
+    /// The cells' state for the loading ring, or None when the view is in (no ring, the orb alone); repaints only when it changes.
     pub fn set_loading(&mut self, state: Option<LoadState>) {
         if self.load != state {
             self.load = state;
@@ -1291,17 +1291,18 @@ impl Panel {
         }
     }
 
-    /// The loading ring (owner 2026-11-27: "no animations and do a black/white stroke around the mahere orb. Black when not loaded, then filling with white like a clock around the disk ... change the colour depending on network conditions"): a stroke round the orb's edge, black, filled with white clockwise from the top by the share of the view's cells in, white all round when they are; amber filling and the reason under the beads when they have stopped coming, "No finer map here" there for a moment after a wait where the view has nothing finer. Drawn as the state is, nothing easing.
+    /// The loading ring (owner 2026-11-27: "no animations and do a black/white stroke around the mahere orb. Black when not loaded, then filling with white like a clock around the disk ... change the colour depending on network conditions"): a stroke round the orb's edge, black, filled with white clockwise from the top by the share of the view's cells in, gone when they all are (the orb alone says the view is in); amber filling and the reason under the beads when they have stopped coming, "No finer map here" there for a moment after a wait where the view has nothing finer. Drawn as the state is, nothing easing.
     pub(super) fn paint_loading(&mut self, canvas: &mut Canvas) {
         if self.host_orb.is_some() {
             return;
         }
         let (gx, gy, gr) = self.gear;
         let font = self.font;
-        let (f, fill) = match &self.load {
-            Some(LoadState::Loading(f)) => (*f, if self.past_data { PAST } else { WHITE }),
-            Some(LoadState::Stalled(f, _)) => (*f, STALLED),
-            Some(LoadState::NoFiner) | None => (1., if self.past_data { PAST } else { WHITE }),
+        // Loaded (owner 2026-12-13: "when it finishes loading get rid of the white/black stroke and show only the mahere icon, that way the user knows the load is complete"): no ring, but blue all round past the finest map.
+        let ring = match &self.load {
+            Some(LoadState::Loading(f)) => Some((*f, if self.past_data { PAST } else { WHITE })),
+            Some(LoadState::Stalled(f, _)) => Some((*f, STALLED)),
+            Some(LoadState::NoFiner) | None => self.past_data.then_some((1., PAST)),
         };
         let words = match &self.load {
             Some(LoadState::Stalled(_, why)) => Some(why.clone()),
@@ -1322,7 +1323,9 @@ impl Panel {
             }
         }
         // One solid disc behind the orb, a twelfth of its radius wider: what shows past the orb is the stroke (owner 2026-11-27: "Draw the black and colour in one pass after the orb with a larger radius, solid circle, and the stroke will do the rest. makes a square pie edge too").
-        pie(canvas, gx, gy, gr, gr * (1. + 1. / 12.), f, fill, BLACK);
+        if let Some((f, fill)) = ring {
+            pie(canvas, gx, gy, gr, gr * (1. + 1. / 12.), f, fill, BLACK);
+        }
     }
 }
 
