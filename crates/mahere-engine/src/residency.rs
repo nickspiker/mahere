@@ -354,8 +354,8 @@ pub struct Residency {
     prefetched: FxHashSet<CellKey>,
     /// Cells in view without their base, at the last want.
     bases_left: usize,
-    /// Cells in view not asked for at the last want, the budget having no room for them ([`Residency::withhold`]): drawn from their parents meanwhile.
-    withheld: usize,
+    /// Cells in view not asked for at the last want, the budget having no room for them ([`Residency::withhold`]): drawn from their parents meanwhile. Sorted, for [`Residency::is_withheld`]'s search.
+    withheld: Vec<CellKey>,
     /// The view the ring was last looked for around (a fingerprint of its cells), so a still view does not look every frame.
     prefetch_view: u64,
     /// The most bytes the resident cells' planes may hold before cells out of view are let go, farthest first ([`Residency::set_budget`]); unbounded by default.
@@ -404,7 +404,7 @@ impl Residency {
             prefetched: FxHashSet::default(),
             prefetch_view: 0,
             bases_left: 0,
-            withheld: 0,
+            withheld: Vec::new(),
             budget: usize::MAX,
         }
     }
@@ -542,9 +542,8 @@ impl Residency {
         }
         list.sort_by_key(|k| near(k, center));
         fill.sort_by_key(|k| near(k, center));
-        let asked = list.len();
-        self.withhold(&mut list, center);
-        self.withheld = asked - list.len();
+        self.withheld = self.withhold(&mut list, center);
+        self.withheld.sort_unstable();
         self.fill_left = fill.len();
         self.bases_left = list.len();
         // Cells baked whole carry everything in one read; cells in layers come base first, the layers after. The globe's depth-0 set before all of it: its bases, then its layers, then the view's bases, then the view's layers.
@@ -640,9 +639,9 @@ impl Residency {
     }
 
     /// Over the budget, the cells the view wants that have a coarser cell over them to draw from are not asked for once they would pass it, each counted whole, its layers with it (the bases come first, and counted alone they took the budget from the terrain behind them): the list comes nearest first, so the finest cells farthest from the view's centre wait, drawn from their parents, until the view moves or the budget has room. A resident cell's layers are always asked for: its base was counted with them.
-    fn withhold(&self, list: &mut Vec<CellKey>, center: (u64, u64)) {
+    fn withhold(&self, list: &mut Vec<CellKey>, center: (u64, u64)) -> Vec<CellKey> {
         if self.budget == usize::MAX {
-            return;
+            return Vec::new();
         }
         let want = self.want_layers;
         let (vec, dem, img) = self.costs();
@@ -665,11 +664,13 @@ impl Residency {
             keep[i] = true;
             coming.insert(k);
         }
+        let held: Vec<CellKey> = list.iter().zip(&keep).filter(|(_, kept)| !**kept).map(|(k, _)| *k).collect();
         let mut i = 0;
         list.retain(|_| {
             i += 1;
             keep[i - 1]
         });
+        held
     }
 
     /// The planes brought under the budget: first the coarse cells kept out of view, then the cells the view wants that have their parent to draw from, each time farthest from the view's centre first (measured at depth 30, so every depth compares alike), and of those the finest first.
@@ -783,7 +784,12 @@ impl Residency {
 
     /// Cells in view the budget kept from being asked for at the last want ([`Residency::withhold`]).
     pub fn withheld(&self) -> usize {
-        self.withheld
+        self.withheld.len()
+    }
+
+    /// Whether the budget kept `k` from being asked for at the last want: it waits, drawn from its parent, until the view moves or the budget has room, so a loading count does not wait on it.
+    pub fn is_withheld(&self, k: &CellKey) -> bool {
+        self.withheld.binary_search(k).is_ok()
     }
 
     /// Cells asked for and not yet arrived.
@@ -1780,12 +1786,16 @@ mod tests {
         r.want(list, (0, 0));
         assert_eq!(r.pending.len(), 1, "room for one child: {:?}", r.pending);
         assert!(r.pending.iter().all(|k| children.contains(k)));
+        // The three that wait are the withheld ones, and the loading ring does not count them as coming.
+        assert_eq!(r.withheld(), 3);
+        assert!(children.iter().all(|k| r.pending.contains(k) != r.is_withheld(k)));
         // Unbounded, all four are asked for.
         r.set_budget(usize::MAX);
         let mut list = vec![parent];
         list.extend(&children);
         r.want(list, (0, 0));
         assert_eq!(r.pending.len(), 4);
+        assert_eq!(r.withheld(), 0);
     }
 
     #[test]

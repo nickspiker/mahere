@@ -1803,6 +1803,8 @@ impl MapCore {
                 Some(e) if e.is_absent() => l.empty += 1,
                 Some(_) => l.done += 1,
                 None if self.res.failed_recently(k) => l.failing += 1,
+                // Kept back by the budget, it waits drawn from its parent until the view moves: nothing is on its way, so the ring does not wait on it (owner 2026-12-22: "The loading circle stays black on ferros", 108 cells withheld and counted on their way forever).
+                None if self.res.is_withheld(k) => l.withheld += 1,
                 None => l.pending += 1,
             }
         }
@@ -3099,12 +3101,15 @@ pub struct Loading {
     pub empty: u32,
     pub failing: u32,
     pub pending: u32,
+    /// Wanted, and kept from being asked for by the residency budget: drawn from their parents, not counted as to come.
+    pub withheld: u32,
 }
 
 impl Loading {
-    /// The share come in: resident, or known to have nothing; 1 when the view wants nothing.
+    /// The share come in of the cells that can come: resident, or known to have nothing, out of those wanted less the withheld; 1 when nothing can come.
     pub fn fraction(&self) -> f32 {
-        if self.wanted == 0 { 1. } else { (self.done + self.empty) as f32 / self.wanted as f32 }
+        let can = self.wanted - self.withheld;
+        if can == 0 { 1. } else { (self.done + self.empty) as f32 / can as f32 }
     }
 }
 

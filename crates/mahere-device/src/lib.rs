@@ -1337,6 +1337,9 @@ impl<G: MapGpu> DeviceApp<G> {
         if got != self.load_got.0 {
             self.load_got = (got, now);
         }
+        // The ring moves in steps of a sixty-fourth, rounded down: every arrival repainted the whole panel (18 to 46 ms a paint on ferros, 2026-12-22), and a view of a few hundred cells moved it a few pixels a time.
+        let step = (1 << 6) as f32;
+        let fraction = (l.fraction() * step).floor() / step;
         let state = if l.pending + l.failing > 0 {
             self.load_ended = None;
             self.load_began.get_or_insert(now);
@@ -1345,9 +1348,9 @@ impl<G: MapGpu> DeviceApp<G> {
                     Some(e) => format!("Network stalled: {}", e.chars().take(48).collect::<String>()),
                     None => "Waiting on the network".to_string(),
                 };
-                Some(mahere_panel::LoadState::Stalled(l.fraction(), why))
+                Some(mahere_panel::LoadState::Stalled(fraction, why))
             } else {
-                Some(mahere_panel::LoadState::Loading(l.fraction()))
+                Some(mahere_panel::LoadState::Loading(fraction))
             }
         } else {
             if self.load_began.take().is_some() {
