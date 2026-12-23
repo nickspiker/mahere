@@ -1323,15 +1323,20 @@ impl Panel {
                 _ => PAST,
             };
             let (x, y, width) = match self.safe {
-                Some(_) => (gx, gy + gr + self.round.u * 2.7, self.w as f32 * 0.6),
+                // Close under the orb, inside the box the place names keep clear of it (u · 1.6 below its edge; the stroke takes the first sixth of a unit). It sat under the beads' old row, a radius below, and the beads now sit beside the orb (2026-12-22 capture).
+                Some(_) => (gx, gy + gr + self.round.u * 0.8, self.w as f32 * 0.6),
                 None => (gx - gr + font * 0.2, gy + gr + font * 0.9, self.w as f32 * 0.6),
             };
             let style = fitted(&mut self.text, &s, font * 0.75, colour, width, 600);
-            if self.safe.is_some() {
-                self.text.draw_text_center(canvas, &s, x, y, &style, None, None);
+            let tw = if self.safe.is_some() {
+                self.text.draw_text_center(canvas, &s, x, y, &style, None, None)
             } else {
-                self.text.draw_text_left(canvas, &s, x, y, &style, None, None);
-            }
+                self.text.draw_text_left(canvas, &s, x, y, &style, None, None)
+            };
+            // A capsule of the beads' own ground behind the words, so they read over any terrain or trail (2026-12-22: thin blue lettering straight on the map read faintly over green and a red line).
+            let left = if self.safe.is_some() { x - tw / 2. } else { x };
+            let half = font * 0.75 * 0.7;
+            capsule(canvas, (left, y), (left + tw, y), half, hue::gear_bg());
         }
         // One solid disc behind the orb, a twelfth of its radius wider: what shows past the orb is the stroke (owner 2026-11-27: "Draw the black and colour in one pass after the orb with a larger radius, solid circle, and the stroke will do the rest. makes a square pie edge too").
         if let Some((f, fill)) = ring {
