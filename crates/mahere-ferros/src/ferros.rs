@@ -278,6 +278,19 @@ pub(crate) mod sys {
         b
     }
 
+    /// The generic timer's count (EL0 may read it) and its ticks a second: the clock the touch driver stamps its reports by (fluor `Contact::at`).
+    pub fn now() -> u64 {
+        let t: u64;
+        unsafe { asm!("isb", "mrs {}, cntvct_el0", out(reg) t, options(nomem, nostack, preserves_flags)) };
+        t
+    }
+
+    pub fn freq() -> u64 {
+        let f: u64;
+        unsafe { asm!("mrs {}, cntfrq_el0", out(reg) f, options(nomem, nostack, preserves_flags)) };
+        f
+    }
+
     /// A device preference as this process's copy holds it now: the kernel keeps the first block of them at arc offset G#FC0, a byte each (ferros_sys `pref`), and every app sees a change on its next frame.
     pub fn pref(index: u64) -> u8 {
         // SAFETY: the preferences page is mapped in every process's arc for its life; index is one of the kernel's preference numbers (under 32), inside the block.
@@ -385,6 +398,7 @@ pub fn run() {
     // The size comes from the shell at once (`on_resize` as it is made): the panel's, the frame being the whole panel; the view's centre, the app circle's, before any frame.
     place_view();
     let mut inner: DeviceApp<NoGpu> = DeviceApp::open(0, 0, store, None);
+    inner.clock = timer_seconds;
     inner.map.set_pool_budget(POOL_BUDGET);
     // The development spawn's input byte: bits 0 and 1 the bench (below), bit 2 full screen; bit 3 (8) takes 32 MiB of the GPU's block whatever it is (one frame region at the 8a's or the Pro's screen, the frames not pipelined), bit 4 (16) 16 MiB (no frame region fits: the CPU raster draws), for proving on the device what a small block does.
     let mut first = [0u8; 1];
@@ -455,7 +469,7 @@ fn bench_fingers(k: u64, w: f64, h: f64) -> Vec<Contact> {
     let t = (k % (1 << 9)) as f64 / (1 << 9) as f64 * core::f64::consts::TAU;
     let (cx, cy) = (w * (0.5 + 0.125 * t.sin()), h * (0.5 + 0.125 * (2.0 * t).sin()));
     let r = w * (0.25 + 0.125 * t.cos());
-    let at = |id: u8, phase: u8, x: f64, y: f64| Contact { id, phase, x: x as u16, y: y as u16 };
+    let at = |id: u8, phase: u8, x: f64, y: f64| Contact { id, phase, x: x as u16, y: y as u16, at: sys::now() };
     let phase = if k == 0 { 0 } else { 1 };
     vec![at(40, phase, cx - r, cy), at(41, phase, cx + r, cy)]
 }
@@ -492,6 +506,11 @@ enum Action {
     Up,
 }
 
+/// The app's clock on ferros: the generic timer in seconds, the one the touch reports are stamped by.
+fn timer_seconds() -> f64 {
+    sys::now() as f64 / sys::freq() as f64
+}
+
 /// The fingers down, in the order they came: the first two are the solve's.
 struct Touch {
     fingers: Vec<(u8, f64, f64)>,
@@ -525,6 +544,8 @@ impl Touch {
             self.fingers.retain(|f| f.0 != c.id);
         }
         let app = &mut shell.app().inner;
+        // The report's own time, on the timer the app's clock reads (`timer_seconds`): what a finger's speed at its lift is taken by.
+        app.touch_at = Some(c.at as f64 / sys::freq() as f64);
         if action == Action::Down {
             app.first_down = (x0, y0);
         }
@@ -552,7 +573,11 @@ impl Touch {
             return;
         }
         if count >= 2 {
-            app.two_end();
+            // One finger left of two: the map keeps what it had over that finger's own motion (`two_lift`); more left, the solve begins again from the first two.
+            match self.fingers[..] {
+                [(_, x, y)] => app.two_lift(x, y),
+                _ => app.two_end(),
+            }
             shell.request_redraw();
             return;
         }
@@ -560,12 +585,12 @@ impl Touch {
             // The last finger of a pinch lifted or moved: the gesture closes first.
             app.two_end();
         }
-        pointer(shell, action, x0, y0);
+        pointer(shell, action, x0, y0, c.at);
     }
 }
 
 /// One finger to fluor's shell as its pointer: pressed, moved, released.
-fn pointer(shell: &mut Shell, action: Action, x: f64, y: f64) {
+fn pointer(shell: &mut Shell, action: Action, x: f64, y: f64, at: u64) {
     let phase = match action {
         Action::Down => 0,
         Action::Move => 1,
@@ -573,5 +598,5 @@ fn pointer(shell: &mut Shell, action: Action, x: f64, y: f64) {
         // Only one finger reaches the pointer: a second finger's coming and going is the solve's.
         Action::PointerDown | Action::PointerUp => unreachable!("a two-finger action at the pointer"),
     };
-    shell.on_contacts(&[Contact { id: 0, phase, x: x as u16, y: y as u16 }]);
+    shell.on_contacts(&[Contact { id: 0, phase, x: x as u16, y: y as u16, at }]);
 }

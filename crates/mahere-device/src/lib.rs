@@ -16,6 +16,14 @@ use mahere_engine::{Camera, GpsFix, MapCore};
 use mahere_panel::{Controls, Panel, Readouts};
 use std::time::{Duration, Instant};
 
+pub mod coast;
+
+/// Seconds since the app first asked: the clock where the host gives none (`DeviceApp::clock`).
+fn since_start() -> f64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
 /// The platform's GPU map host, as the app needs it: the lettering it laid out, to name what a tap lands on. Android's Vulkan host is one; a platform with none uses [`NoGpu`].
 pub trait MapGpu {
     fn labeller(&self) -> &mahere_panel::labels::Labeller;
@@ -43,6 +51,10 @@ pub struct TwoFinger {
     pub gb: (f64, f64),
     /// The last updates' views and when, for the console at the lift (2026-11-29, "still jerky": whether the view jumps as a finger lifts).
     pub recent: Vec<(Instant, Camera)>,
+    /// The fingers' places at the last update and when (the app's clock, seconds), and each finger's own speed on the glass: what the one that stays had when the other lifts (`DeviceApp::two_lift`).
+    pub last: ((f64, f64), (f64, f64), f64),
+    pub fa: coast::Speed,
+    pub fb: coast::Speed,
 }
 
 pub struct DeviceApp<G: MapGpu = NoGpu> {
@@ -97,6 +109,20 @@ pub struct DeviceApp<G: MapGpu = NoGpu> {
     pub pen_out: Option<bool>,
     pub last_cursor: (f64, f64),
     pub two: Option<TwoFinger>,
+    /// The map's travel on the glass under the fingers, and a pinch's zoom (natural logarithm) and turn (radians), each by the touch reports' own times: the speeds the map goes on at when fingers lift (coast.rs).
+    pub speed: coast::Speed,
+    pub twist: coast::Speed,
+    /// When the fingers last moved the map, and when `last_cursor` was taken (the app's clock, seconds).
+    pub moved_at: f64,
+    pub cursor_at: f64,
+    /// The map going on after the last finger lifted, and what it still has over the one finger left of several; stepped each tick from `coast_at`.
+    pub fling: Option<coast::Fling>,
+    pub slip: Option<coast::Slip>,
+    pub coast_at: f64,
+    /// The time of the touch report being handled (seconds on `clock`), set by a host whose reports carry their own (ferros: the driver's read time); None, the clock as the event is handled.
+    pub touch_at: Option<f64>,
+    /// The app's clock, seconds from any start: a host whose touch reports are timed by another clock gives that one.
+    pub clock: fn() -> f64,
     /// Re-anchor the next CursorMoved instead of panning (finger handoff after a pinch would otherwise jump by the stale delta).
     pub suppress_move: bool,
     pub centered_once: bool,
@@ -679,7 +705,16 @@ impl<G: MapGpu> DeviceApp<G> {
         (used, used + free)
     }
 
+    /// When the touch being handled was reported: the host's time for it, else now.
+    fn touch_time(&self) -> f64 {
+        self.touch_at.unwrap_or_else(self.clock)
+    }
+
     pub fn two_begin(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
+        // The fingers have the map: nothing coasts under them. The zoom and turn are taken from here; the travel's speed goes on from the one finger's.
+        self.fling = None;
+        self.slip = None;
+        self.twist = coast::Speed::new();
         // A second finger means a gesture, never a tap, however little the first one travelled; a stroke the first finger began is undone, the two fingers navigate, and the one left afterwards keeps navigating.
         if self.drawing {
             self.map.cancel_stroke();
@@ -697,6 +732,9 @@ impl<G: MapGpu> DeviceApp<G> {
             ga: self.map.cam.screen_to_geo(x0, y0, self.w, self.h),
             gb: self.map.cam.screen_to_geo(x1, y1, self.w, self.h),
             recent: Vec::new(),
+            last: ((x0, y0), (x1, y1), self.touch_time()),
+            fa: coast::Speed::new(),
+            fb: coast::Speed::new(),
         });
         self.dragging = false;
     }
@@ -712,8 +750,21 @@ impl<G: MapGpu> DeviceApp<G> {
         self.map.set_ppd(cam0.ppd * d / d0);
         self.map.rotate_view(alpha0 - alpha);
         // Each finger's ground held under it (2026-11-12: a turn about the camera point and the midpoint's ground put back left the fingers 5 pixels off theirs, a 45 degree twist a third of the screen from the view's centre at a region's scale; held, within a fiftieth of a pixel).
+        let now = self.touch_time();
         self.map.hold_two(geo_mid, ga, gb, (x0, y0), (x1, y1), self.w, self.h);
         if let Some(t) = &mut self.two {
+            // This update against the last: the point between the fingers is the map's travel, their distance and angle its zoom and turn, and each finger's own travel its speed.
+            let ((ax, ay), (bx, by), was) = t.last;
+            let dt = now - was;
+            self.speed.push((x0 + x1 - ax - bx) * 0.5, (y0 + y1 - ay - by) * 0.5, dt);
+            let d_was = (bx - ax).hypot(by - ay).max(1.0);
+            // The angle's change the short way round (the fingers' line crossing the atan2's cut is no turn of a whole circle).
+            let turned = (alpha - (by - ay).atan2(bx - ax) + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            self.twist.push((d / d_was).ln(), turned, dt);
+            t.fa.push(x0 - ax, y0 - ay, dt);
+            t.fb.push(x1 - bx, y1 - by, dt);
+            t.last = ((x0, y0), (x1, y1), now);
+            self.moved_at = now;
             if t.recent.len() == 4 {
                 t.recent.remove(0);
             }
@@ -737,6 +788,59 @@ impl<G: MapGpu> DeviceApp<G> {
             self.suppress_move = true;
             self.travel = self.tap_slop();
         }
+    }
+
+    /// One of two fingers lifted, the other still down at (`x`, `y`): the gesture ends as `two_end` ends it, and the map keeps what it had over that finger's own motion, halved away (coast.rs `Slip`; the deck's rule, owner 2026-12-22: "Second finger coast is done. That should apply to the map too").
+    /// What it had: the travel of the point between the fingers less the staying finger's own, and the pinch's zoom and turn, which go on about that finger.
+    pub fn two_lift(&mut self, x: f64, y: f64) {
+        let Some(t) = &self.two else { return };
+        let now = self.touch_time();
+        let ((ax, ay), (bx, by), was) = t.last;
+        // The staying finger: the nearer of the two to where it is said to be.
+        let own = if (x - ax).hypot(y - ay) <= (x - bx).hypot(y - by) { t.fa.get() } else { t.fb.get() };
+        // Fingers that had stopped before the lift leave nothing.
+        let slip = (now - was <= coast::STILL).then(|| {
+            let (v, (zoom, turn)) = (self.speed.get(), self.twist.get());
+            coast::Slip { u: (v.0 - own.0, v.1 - own.1), zoom, turn }
+        });
+        self.two_end();
+        // The finger's place is known here, so its next move is its own travel whole: nothing to re-anchor.
+        self.suppress_move = false;
+        self.last_cursor = (x, y);
+        self.cursor_at = now;
+        self.speed = coast::Speed::new();
+        let reach = (self.w * self.h) as f64 / (self.w + self.h) as f64;
+        self.slip = slip.filter(|s| !s.spent(reach));
+        self.coast_at = (self.clock)();
+    }
+
+    /// The map's own motion after fingers lifted, to now: the fling under its friction, the slip halving, about the finger still down. True while either goes on.
+    fn coast(&mut self) -> bool {
+        let now = (self.clock)();
+        let dt = now - self.coast_at;
+        self.coast_at = now;
+        // WHY: a clock that has not moved since the last step (two ticks in one count) moves nothing, and a step of no time would divide nothing but is no motion either.
+        if dt <= 0. {
+            return self.fling.is_some() || self.slip.is_some();
+        }
+        if let Some(mut f) = self.fling.take() {
+            let (dx, dy, over) = f.step(dt);
+            self.map.pan(dx, dy, self.w, self.h);
+            self.fling = (!over).then_some(f);
+        }
+        if let Some(mut s) = self.slip.take() {
+            let (dx, dy, zoom, turn) = s.step(dt);
+            // The zoom and the turn about the finger: its ground put back under it, then the travel.
+            let (px, py) = self.last_cursor;
+            let ground = self.map.cam.screen_to_geo(px, py, self.w, self.h);
+            self.map.set_ppd(self.map.cam.ppd * zoom.exp());
+            self.map.rotate_view(-turn);
+            self.map.place_anchor(ground.0, ground.1, px, py, self.w, self.h);
+            self.map.pan(dx, dy, self.w, self.h);
+            let reach = (self.w * self.h) as f64 / (self.w + self.h) as f64;
+            self.slip = (!s.spent(reach)).then_some(s);
+        }
+        self.fling.is_some() || self.slip.is_some()
     }
 
     pub fn on_gps(&mut self, fix: GpsFix) {
@@ -814,6 +918,11 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
     fn on_event(&mut self, event: &FEvent, ctx: &mut Context) -> EventResponse {
         match event {
             FEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left } => {
+                // A finger down stops the map where it is: nothing coasts under a finger, and its speed is taken from here.
+                self.fling = None;
+                self.slip = None;
+                self.speed = coast::Speed::new();
+                self.cursor_at = self.touch_time();
                 // The panel first: the gear and its rows take the tap; the map gets the rest.
                 let mut mask = self.map.layers();
                 let mut ctl = self.controls();
@@ -921,7 +1030,19 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
                     let labeller = self.gpu.as_ref().map_or(&self.labeller, |g| g.labeller());
                     let label = labeller.hit(&self.map.cam, self.w, self.h, ctx.cursor_x as f32, ctx.cursor_y as f32).cloned();
                     self.map.tap_label(ctx.cursor_x as f64, ctx.cursor_y as f64, self.w, self.h, label.as_ref());
+                } else if self.dragging && self.two.is_none() {
+                    // The map moved by the finger and let go: it goes on at the speed it had under it (coast.rs; the deck's rule), with what a slip still had; a finger that had stopped leaves only that.
+                    let now = self.touch_time();
+                    let own = if now - self.moved_at <= coast::STILL { self.speed.get() } else { (0., 0.) };
+                    let over = self.slip.map_or((0., 0.), |s| s.u);
+                    self.fling = coast::Fling::new(own.0 + over.0, own.1 + over.1);
+                    self.coast_at = (self.clock)();
+                    eprintln!("lift: the map goes on at {:.0} {:.0} px a second ({:.0} {:.0} of it a slip's; {:.0} ms since the finger last moved)", own.0 + over.0, own.1 + over.1, over.0, over.1, (now - self.moved_at) * 1000.);
+                    if self.fling.is_some() {
+                        ctx.window.request_redraw();
+                    }
                 }
+                self.slip = None;
                 self.dragging = false;
                 EventResponse::Handled
             }
@@ -936,6 +1057,7 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
                     self.apply_track_acts();
                     self.apply_update_acts();
                     self.last_cursor = (x, y);
+                    self.cursor_at = self.touch_time();
                     return EventResponse::Handled;
                 }
                 if self.close_on_lift {
@@ -959,10 +1081,15 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
                     if self.travel >= slop {
                         let from = if was < slop { self.press_at } else { self.last_cursor };
                         self.map.pan(x - from.0, y - from.1, self.w, self.h);
+                        // The finger's own travel since its last report and the time between them, for the speed at its lift.
+                        let now = self.touch_time();
+                        self.speed.push(x - self.last_cursor.0, y - self.last_cursor.1, now - self.cursor_at);
+                        self.moved_at = now;
                         ctx.window.request_redraw();
                     }
                 }
                 self.last_cursor = (x, y);
+                self.cursor_at = self.touch_time();
                 EventResponse::Handled
             }
             // The shell synthesizes MouseWheel from touch-drags for scrolly apps; swallowed — zoom is the two-finger solve's job.
@@ -1013,10 +1140,12 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
     /// A GPU host draws while unsettled as before: its frame is cheap.
     fn wake_at(&self) -> Option<Instant> {
         // A page of the circle turning or settling wants every frame, as the map does while it is unsettled on a GPU host.
-        if self.panel.animating() || (self.gpu.is_some() && !self.map.converged()) { Some(Instant::now()) } else { None }
+        if self.panel.animating() || self.fling.is_some() || self.slip.is_some() || (self.gpu.is_some() && !self.map.converged()) { Some(Instant::now()) } else { None }
     }
 
     fn tick(&mut self, ctx: &mut Context) -> bool {
+        // The map going on after a lift (coast.rs): stepped to now, and a frame asked while it moves.
+        let coasting = self.coast();
         self.follow_loading();
         self.save_at_rest();
         if let Some(what) = self.panel.take_copy() {
@@ -1062,7 +1191,7 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
         }
         self.tick_why[0] += found as u64;
         // A search under way is no frame: its result landing is (`found`).
-        self.map.tick(self.w, self.h) || found || more
+        self.map.tick(self.w, self.h) || found || more || coasting
     }
 
     /// The keyboard up while the search page is, down when it goes (fluor's one-shot ask, read after every touch and every frame).
@@ -1246,6 +1375,15 @@ impl<G: MapGpu> DeviceApp<G> {
             pen_out: None,
             last_cursor: (0., 0.),
             two: None,
+            speed: coast::Speed::new(),
+            twist: coast::Speed::new(),
+            moved_at: 0.,
+            cursor_at: 0.,
+            fling: None,
+            slip: None,
+            coast_at: 0.,
+            touch_at: None,
+            clock: since_start,
             suppress_move: false,
             // A restored session IS the view; don't let the first fix yank it. A fresh globe turns to face the first fix, keeping its zoom.
             centered_once: restored.is_some(),
