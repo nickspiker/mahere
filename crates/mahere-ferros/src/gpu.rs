@@ -90,10 +90,18 @@ struct Ready {
     key: u64,
 }
 
-/// The GPU service's held call on a thread of its own: a job's message in, its answer (the GPU's µs, or why not) out.
+/// The GPU service's held call on a thread of its own: a job's message in, its answer (its times, or why not) out.
 struct GpuThread {
     jobs: std::sync::mpsc::Sender<Vec<u8>>,
-    done: std::sync::mpsc::Receiver<Result<u64, String>>,
+    done: std::sync::mpsc::Receiver<Result<Run, String>>,
+}
+
+/// A run's times, µs (ferros payloads/gpu serve.rs, op 10's reply): from the job's submit to its landing as the service saw it (reply 1..5), the GPU's own from its timestamps (reply 5..9, 0 where the stream has no timestamp registers), and the call's whole wall time on this thread (the service copying the kernel's words, the call, the wake).
+#[derive(Clone, Copy, Default)]
+struct Run {
+    land: u64,
+    own: u64,
+    wall: u64,
 }
 
 impl GpuThread {
@@ -106,7 +114,9 @@ impl GpuThread {
             .spawn(move || {
                 for msg in rx {
                     let mut reply = [1u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                    let t = std::time::Instant::now();
                     let n = crate::ferros::sys::call(slot, &msg, &mut reply);
+                    let wall = t.elapsed().as_micros() as u64;
                     let r = if n == crate::ferros::sys::ERR {
                         Err(String::from("no GPU service receiving"))
                     } else if reply[0] == 4 {
@@ -117,7 +127,7 @@ impl GpuThread {
                     } else if reply[0] != 0 {
                         Err(format!("the GPU service answered {} to the map kernel", reply[0]))
                     } else {
-                        Ok(u32::from_le_bytes([reply[1], reply[2], reply[3], reply[4]]) as u64)
+                        Ok(Run { land: u32::from_le_bytes([reply[1], reply[2], reply[3], reply[4]]) as u64, own: u32::from_le_bytes([reply[5], reply[6], reply[7], reply[8]]) as u64, wall })
                     };
                     if tx.send(r).is_err() {
                         return;
@@ -132,7 +142,7 @@ impl GpuThread {
         self.jobs.send(msg).map_err(|_| String::from("the GPU thread ended"))
     }
 
-    fn wait(&self) -> Result<u64, String> {
+    fn wait(&self) -> Result<Run, String> {
         self.done.recv().map_err(|_| String::from("the GPU thread ended"))?
     }
 }
@@ -159,6 +169,8 @@ struct Stats {
     gpu_max: u64,
     /// By [`Ready::kind`]: the frames, their GPU µs, the longest.
     by_kind: [(u64, u64, u64); 3],
+    /// By [`Ready::kind`]: the runs (a still frame's strips each one), and their µs: the GPU's own, the service's submit to landing, the call's wall time ([`Run`]).
+    runs: [(u64, u64, u64, u64); 3],
     plan_us: u64,
     /// The page table (its squares, and the cells first drawn written into their slots), then the line, land and hypsometric tables.
     table_us: u64,
@@ -399,7 +411,7 @@ impl GpuMap {
                 self.stats.strips_dropped += 1;
             } else {
                 self.gpu.submit(r.msgs[r.job].clone())?;
-                let us = self.gpu.wait()?;
+                let us = self.waited(r.kind)?;
                 r.us += us;
                 r.job += 1;
                 self.stats.strips += 1;
@@ -423,7 +435,7 @@ impl GpuMap {
             Some(r) => {
                 self.gpu.submit(r.msgs[0].clone())?;
                 if r.key == key {
-                    let us = self.gpu.wait()?;
+                    let us = self.waited(r.kind)?;
                     self.shown = r.region;
                     self.count(us, r.words, r.nodes, r.kind);
                     return Ok(());
@@ -451,7 +463,7 @@ impl GpuMap {
         let strips = ready.msgs.len() > 1;
         match inflight {
             Some(r) if self.pipelined => {
-                let us = self.gpu.wait()?;
+                let us = self.waited(r.kind)?;
                 self.shown = r.region;
                 self.stats.wait_us += d(t, std::time::Instant::now());
                 self.count(us, r.words, r.nodes, r.kind);
@@ -461,12 +473,12 @@ impl GpuMap {
             None if (self.pipelined && self.drawn) || strips => self.ready = Some(ready),
             _ => {
                 if let Some(r) = inflight {
-                    self.gpu.wait()?;
+                    self.waited(r.kind)?;
                     self.shown = r.region;
                 }
                 let (words, nodes, kind) = (ready.words, ready.nodes, ready.kind);
                 self.gpu.submit(ready.msgs[0].clone())?;
-                let us = self.gpu.wait()?;
+                let us = self.waited(kind)?;
                 self.shown = region;
                 self.stats.call_us += d(t, std::time::Instant::now());
                 self.drawn = true;
@@ -474,6 +486,14 @@ impl GpuMap {
             }
         }
         Ok(())
+    }
+
+    /// A run waited for, its times counted by what it drew ([`Ready::kind`]; a still frame's strips each a run): the service's submit-to-landing µs, which the frames count.
+    fn waited(&mut self, kind: usize) -> Result<u64, String> {
+        let r = self.gpu.wait()?;
+        let k = &mut self.stats.runs[kind];
+        *k = (k.0 + 1, k.1 + r.own, k.2 + r.land, k.3 + r.wall);
+        Ok(r.land)
     }
 
     /// A frame drawn by the GPU: counted, and the report every ten seconds.
@@ -495,6 +515,13 @@ impl GpuMap {
                 "mahere: GPU {} frames ({} of them the overlay folded over the map kept), the kernel {} us a frame on the GPU (longest {}; moving {} at {} us, longest {}; still {} at {} us, longest {}, in {} strips, {} dropped part drawn; folds {} at {} us), {} words from {} nodes, {} faces in view ({}), {} squares, {} points; host per frame: plan {} us (view {}, plan {} [faces and points {}, desired {}, boxes and stand-ins {}, range {}], want {}), page table {} us, tables {} us, overlay {} us, record {} us, the kernel {} us ({} compiled at {} us each, {} bound), its words {} us, the call {} us, the wait for the GPU's frame {} us; the overlay a frame: panel {} us, marks {} us, sum {} us; {} panels painted ({} us each, {} of it the panel's own paint, {} finding its box), {} marks ({} us each), {} boxes summed ({} pixels and {} us each); {} cell planes written so far, {} wanted with no slot free ({} slots), {} frames held to a coarser depth to fit them (the last to depth {}); the pool {} cells, {} MiB ({} cells, {} MiB, holding planes not yet in a slot), the view wanting {} cells, {} on their way, {} withheld by the budget, {} of the terrain's squares with no cell (the loading mesh); the plans {} depths short of the scale's; the last frame's planes on screen {} from cells at the plan's depth, {} from coarser ones (at most {} depths), {} with no slot; {} slots holding a plane; so far {} planes taken off the CPU once written, {} cells forgotten with their slot (read again from the vault), {} planes written ahead into free slots, {} slots freed with their cell gone from the pool, {} planes found with neither a CPU copy nor a slot",
                 s.frames, s.smashed, s.gpu_us / n, s.gpu_max, s.by_kind[0].0, s.by_kind[0].1 / s.by_kind[0].0.max(1), s.by_kind[0].2, s.by_kind[1].0, s.by_kind[1].1 / s.by_kind[1].0.max(1), s.by_kind[1].2, s.strips, s.strips_dropped, s.by_kind[2].0, s.by_kind[2].1 / s.by_kind[2].0.max(1), s.words, s.nodes, s.faces, if s.near { "near" } else { "far" }, s.squares, s.samples, s.plan_us / n, s.plan_parts[0] / n, s.plan_parts[1] / n, s.plan_inner[0] / n, s.plan_inner[1] / n, s.plan_inner[2] / n, s.plan_inner[3] / n, s.plan_parts[2] / n, s.table_us / n, s.luts_us / n, s.overlay_us / n, s.record_us / n, s.kernel_us / n, s.compiled, s.compile_us / s.compiled.max(1), s.bound, s.code_us / n, s.call_us / n, s.wait_us / n, s.overlay_parts[0] / n, s.overlay_parts[1] / n, s.overlay_parts[2] / n, s.panels, s.overlay_parts[0] / s.panels.max(1), s.panel_own_us / s.panels.max(1), s.panel_box_us / s.panels.max(1), s.marks, s.overlay_parts[1] / s.marks.max(1), s.overlays, s.summed / s.overlays.max(1), s.overlay_parts[2] / s.overlays.max(1), self.slots.written, self.slots.starved, lay.slots, self.slots.capped, self.slots.cap, s.pool.0, s.pool.1 >> 20, s.staged.0, s.staged.1 >> 20, s.wants.0, s.wants.1, s.wants.2, s.empty, s.short, s.drawn.own, s.drawn.coarser, s.drawn.most, s.drawn.none, self.slots.used(), self.slots.released, self.slots.forgotten, self.slots.ahead, self.slots.freed, self.slots.orphans
             );
+            // Each run three ways, by what it drew: where a run's time goes (owner 2026-12-22, "work the timings down": eight strips of a still frame were about 40 ms more than the one run).
+            let run = |k: usize| {
+                let (n, own, land, wall) = s.runs[k];
+                let m = n.max(1);
+                format!("{n} at the GPU's own {} us, submit to landing {}, the call {}", own / m, land / m, wall / m)
+            };
+            println!("mahere: GPU runs: moving {}; still strips {}; folds {}", run(0), run(1), run(2));
             if let Some(l) = self.letters.as_mut() {
                 let t = l.take_stats();
                 let n = t.frames.max(1);
