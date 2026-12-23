@@ -156,12 +156,52 @@ fn cap_ground(canvas: &mut Canvas, c: SafeCircle, top: f32, colour: u32) {
 }
 
 fn disc(canvas: &mut Canvas, x: f32, y: f32, r: f32, colour: u32) {
-    shape(canvas, [x - r - 2., y - r - 2., x + r + 2., y + r + 2.], colour, |px, py| (px - x).hypot(py - y) - r);
+    band(canvas, x, y, 0., r, colour);
 }
 
 fn ring(canvas: &mut Canvas, x: f32, y: f32, r: f32, half: f32, colour: u32) {
-    let o = r + half + 2.;
-    shape(canvas, [x - o, y - o, x + o, y + o], colour, |px, py| ((px - x).hypot(py - y) - r).abs() - half);
+    band(canvas, x, y, r - half, r + half, colour);
+}
+
+/// The radii `a` to `b` about `(x, y)` under what is painted (`a` 0: a disc), its edges the logistic across a pixel as [`shape`]'s: each pixel's radius compared squared, its root taken only within two pixels of an edge (the beads' discs and rings were a root a pixel of their boxes, a tenth of the circle's paint, 2026-12-22).
+fn band(canvas: &mut Canvas, x: f32, y: f32, a: f32, b: f32, colour: u32) {
+    let (w, h) = (canvas.width, canvas.height);
+    let o = b + 2.;
+    // WHY: as [`shape`]'s: a bead near the frame's edge reaches past it; PROOF: an unclipped box indexes outside the buffer; the cast of a negative bound would wrap.
+    let x0 = (x - o).floor().max(0.) as usize;
+    let y0 = (y - o).floor().max(0.) as usize;
+    let x1 = ((x + o).ceil().max(0.) as usize).min(w);
+    let y1 = ((y + o).ceil().max(0.) as usize).min(h);
+    canvas.damage.add_bounds(x0, y0, x1, y1);
+    let hole = a > 0.;
+    // Past two pixels outside either edge nothing is drawn, past two inside it is drawn whole (the logistic under a byte's step either way); the inner edge's limits only where there is a hole.
+    let out = (b + 2.) * (b + 2.);
+    let in_skip = if a > 2. { (a - 2.) * (a - 2.) } else { -1. };
+    let whole_lo = if hole { (a + 2.) * (a + 2.) } else { -1. };
+    let whole_hi = if b > 2. { (b - 2.) * (b - 2.) } else { -1. };
+    for py in y0..y1 {
+        let dy = py as f32 + 0.5 - y;
+        for px in x0..x1 {
+            let dx = px as f32 + 0.5 - x;
+            let q = dx.mul_add(dx, dy * dy);
+            if q >= out || (hole && q <= in_skip) {
+                continue;
+            }
+            let k = if q > whole_lo && q < whole_hi {
+                1.
+            } else {
+                let rho = q.sqrt();
+                // The distance to the band: past its outer edge, or (with a hole) inside its inner one.
+                let d = if hole { (a - rho).max(rho - b) } else { rho - b };
+                if d > 2. {
+                    continue;
+                }
+                if d < -2. { 1. } else { cover(d) }
+            };
+            let i = py * w + px;
+            canvas.pixels[i] = canvas.pixels[i].under(part(colour, k), BlendMode::Normal);
+        }
+    }
 }
 
 /// A line with round ends from `a` to `b`, `half` its half width.
