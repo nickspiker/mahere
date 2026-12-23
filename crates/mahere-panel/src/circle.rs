@@ -164,6 +164,7 @@ fn ring(canvas: &mut Canvas, x: f32, y: f32, r: f32, half: f32, colour: u32) {
 }
 
 /// The radii `a` to `b` about `(x, y)` under what is painted (`a` 0: a disc), its edges the logistic across a pixel as [`shape`]'s: each pixel's radius compared squared, its root taken only within two pixels of an edge (the beads' discs and rings were a root a pixel of their boxes, a tenth of the circle's paint, 2026-12-22).
+/// A row's whole runs, a pixel in from where the squared test says whole so no rounding moves a pixel across, go under at once ([`Pixel::under_chunk_const`], eight lanes); its hole's inside is passed over; the pixels left take the test (the closed circle's paint 2.1 ms to 1.2 on one desktop core at the Pro's size, the pixels the same, 2026-12-22).
 fn band(canvas: &mut Canvas, x: f32, y: f32, a: f32, b: f32, colour: u32) {
     let (w, h) = (canvas.width, canvas.height);
     let o = b + 2.;
@@ -179,27 +180,74 @@ fn band(canvas: &mut Canvas, x: f32, y: f32, a: f32, b: f32, colour: u32) {
     let in_skip = if a > 2. { (a - 2.) * (a - 2.) } else { -1. };
     let whole_lo = if hole { (a + 2.) * (a + 2.) } else { -1. };
     let whole_hi = if b > 2. { (b - 2.) * (b - 2.) } else { -1. };
+    let each = |px: usize, dy: f32| -> Option<f32> {
+        let dx = px as f32 + 0.5 - x;
+        let q = dx * dx + dy * dy;
+        if q >= out || (hole && q <= in_skip) {
+            return None;
+        }
+        if q > whole_lo && q < whole_hi {
+            return Some(1.);
+        }
+        let rho = q.sqrt();
+        // The distance to the band: past its outer edge, or (with a hole) inside its inner one.
+        let d = if hole { (a - rho).max(rho - b) } else { rho - b };
+        if d > 2. {
+            return None;
+        }
+        Some(if d < -2. { 1. } else { cover(d) })
+    };
     for py in y0..y1 {
         let dy = py as f32 + 0.5 - y;
-        for px in x0..x1 {
-            let dx = px as f32 + 0.5 - x;
-            let q = dx * dx + dy * dy;
-            if q >= out || (hole && q <= in_skip) {
+        let dy2 = dy * dy;
+        // The row's runs by |dx|: whole between `lo` and `hi`, passed over below `skip` (each a pixel inside what the test says).
+        let reach = |r2: f32| if r2 > dy2 { (r2 - dy2).sqrt() } else { -1. };
+        let hi = reach(whole_hi) - 1.;
+        let lo = if hole && whole_lo > dy2 { reach(whole_lo) + 1. } else { -1. };
+        let skip = if hole { reach(in_skip) - 1. } else { -1. };
+        // Past `far` either side nothing is drawn: the row scanned only within it.
+        let far = reach(out) + 1.;
+        if far <= 0. {
+            continue;
+        }
+        // WHY the bounds: as the runs' below.
+        let xs = ((x - 0.5 - far).ceil().max(x0 as f32) as usize).min(x1);
+        let xe = (((x - 0.5 + far).floor() + 1.).max(0.) as usize).min(x1);
+        // Left to right in dx: (from, to, whole); one whose from passes its to is none.
+        let none = (1., -1., false);
+        let runs = if lo < 0. {
+            [(-hi, hi, true), none, none]
+        } else if hi > lo {
+            [(-hi, -lo, true), (-skip, skip, false), (lo, hi, true)]
+        } else {
+            [(-skip, skip, false), none, none]
+        };
+        let row = &mut canvas.pixels[py * w..(py + 1) * w];
+        let mut px = xs;
+        for (l, r, whole) in runs {
+            if l > r {
                 continue;
             }
-            let k = if q > whole_lo && q < whole_hi {
-                1.
-            } else {
-                let rho = q.sqrt();
-                // The distance to the band: past its outer edge, or (with a hole) inside its inner one.
-                let d = if hole { (a - rho).max(rho - b) } else { rho - b };
-                if d > 2. {
-                    continue;
+            // WHY the bounds: a run's ends come from the circle's own reach and may pass the box at the frame's edge; PROOF: the row's slice ends at the frame, and a run past the box would index past it or draw outside the damage named.
+            let s = ((x - 0.5 + l).ceil().max(px as f32) as usize).min(xe);
+            let e = (((x - 0.5 + r).floor() + 1.).max(0.) as usize).min(xe);
+            if s >= e {
+                continue;
+            }
+            for q in px..s {
+                if let Some(k) = each(q, dy) {
+                    row[q] = row[q].under(part(colour, k), BlendMode::Normal);
                 }
-                if d < -2. { 1. } else { cover(d) }
-            };
-            let i = py * w + px;
-            canvas.pixels[i] = canvas.pixels[i].under(part(colour, k), BlendMode::Normal);
+            }
+            if whole {
+                <u32 as fluor::pixel::Pixel>::under_chunk_const(&mut row[s..e], colour);
+            }
+            px = e;
+        }
+        for q in px..xe {
+            if let Some(k) = each(q, dy) {
+                row[q] = row[q].under(part(colour, k), BlendMode::Normal);
+            }
         }
     }
 }
@@ -218,15 +266,37 @@ fn ellipse(canvas: &mut Canvas, bx: [f32; 4], c: (f32, f32), rad: (f32, f32), u:
     let (kx, ky) = (1. / rad.0, 1. / rad.1);
     for py in y0..y1 {
         let dy = (py as f32 + 0.5 - c.1) * ky;
-        for px in x0..x1 {
+        let dy2 = dy * dy;
+        // The row's reach and its whole run in pixels either side of the centre, the run a pixel inside what the test says (as [`band`]'s).
+        let reach = |r2: f32| if r2 > dy2 { (r2 - dy2).sqrt() * rad.0 } else { -1. };
+        let far = reach(outer) + 1.;
+        if far <= 0. {
+            continue;
+        }
+        let whole = reach(inner) - 1.;
+        // WHY the bounds: the reach comes from the ellipse's own radii and may pass the box at the frame's edge; PROOF: the row's slice ends at the frame, and a run past the box would index past it or draw outside the damage named.
+        let at = |d: f32| (c.0 - 0.5 + d).ceil().max(x0 as f32).min(x1 as f32) as usize;
+        let till = |d: f32| ((c.0 - 0.5 + d).floor() + 1.).max(x0 as f32).min(x1 as f32) as usize;
+        let (xs, xe) = (at(-far), till(far));
+        let (s, e) = if whole > 0. { (at(-whole), till(whole)) } else { (xe, xe) };
+        let row = &mut canvas.pixels[py * w..(py + 1) * w];
+        let mut edge = |px: usize| {
             let dx = (px as f32 + 0.5 - c.0) * kx;
             let q = dx * dx + dy * dy;
             if q > outer {
-                continue;
+                return;
             }
             let k = if q < inner { 1. } else { cover((q.sqrt() - 1.) * u) };
-            let i = py * w + px;
-            canvas.pixels[i] = canvas.pixels[i].under(part(colour, k), BlendMode::Normal);
+            row[px] = row[px].under(part(colour, k), BlendMode::Normal);
+        };
+        for px in xs..s.max(xs) {
+            edge(px);
+        }
+        for px in e.max(s).max(xs)..xe {
+            edge(px);
+        }
+        if s < e {
+            <u32 as fluor::pixel::Pixel>::under_chunk_const(&mut row[s..e], colour);
         }
     }
 }
