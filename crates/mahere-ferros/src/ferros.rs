@@ -75,6 +75,9 @@ impl App {
         }
         let c = mahere_panel::SafeCircle { cx: w * 0.5 + v.dx as f32, cy: h * 0.5 + v.dy as f32, r: v.radius as f32, top: self.held.0, bottom: self.held.1 };
         self.inner.panel.set_safe(Some(c));
+        // The controls hidden (full screen: the top no longer the system's): the map alone, the panel's circles and words gone with them.
+        self.inner.panel.set_bare(!self.held.0);
+        self.inner.panel_changed = true;
         // The circle's compass bead shows the bearing: the map's own corner marks are not drawn.
         self.inner.map.marks = false;
         // The marks below the circle's edge over their column (the compass's left edge, its barbs at their widest).

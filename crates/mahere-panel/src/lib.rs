@@ -881,6 +881,8 @@ pub struct Panel {
     host_orb: Option<(f32, f32, f32)>,
     /// ferros's safe circle when the host has told one ([`Panel::set_safe`]): every control laid out inside it.
     safe: Option<SafeCircle>,
+    /// The system's controls are hidden (ferros's full screen; owner 2026-12-23: "it would be nice to hide the top circles and bottom text/info when the controls in ferros are hidden, that way they only see map"): with the pages shut nothing of the panel is drawn and nothing of it takes a touch.
+    bare: bool,
     /// Where the open page's own title row is measured from: the orb, or on ferros a place under the title on the arc ([`Self::on_title`]).
     page_gear: (f32, f32, f32),
     /// The circle's state on ferros (circle.rs).
@@ -1075,7 +1077,7 @@ impl Panel {
         let pills = Pills::new(hits + 1000);
         let interval = Slider::new(&mut hits, 0.0, 0.0, 10.0, 10.0, 0.0);
         let text_slider = Slider::new(&mut hits, 0.0, 0.0, 10.0, 10.0, text_pos(1.0));
-        Panel { fonts: None, font_cursor: Default::default(), open: false, dirty: true, ru: 1.0, stack: vec![Page::Layers], theme_rows: Vec::new(), edit_rows: Vec::new(), edit_scroll: 0.0, edit_extent: 0.0, press: None, sliders: Vec::new(), field_vals: [0.0; 4], held: None, edits: Vec::new(), hits, shown: vec![true; LAYERS.len()], group_open: GROUPS_OPEN, group_rows: Vec::new(), tree: Vec::new(), layer_open: None, field_open: None, theme_now: None, interval, interval_held: false, text_slider, text_pending: None, ru_request: None, label_scale: 1.0, touch: false, checks, text: TextRenderer::new(), buf: Vec::new(), painted: None, w: 0, h: 0, font: 16.0, gear: (0.0, 0.0, 0.0), panel_w: 0.0, theme_row: (0.0, 0.0, 0.0), slider: (0.0, 0.0, 0.0), slider_held: false, cache_max: CACHE_MIN + 1, strip_close: None, notice: None, notice_btn: None, notice_tapped: false, clear_measure: false, area_rows: Vec::new(), area_acts: Vec::new(), areas: AreasView::default(), update_rows: Vec::new(), update_acts: Vec::new(), updates: UpdatesView::default(), host_orb: None, safe: None, page_gear: (0.0, 0.0, 0.0), round: circle::Round::default(), load: None, past_data: false, replaying: false, layers_scroll: 0.0, layers_extent: 0.0, layers_press: None, layers_band: (0.0, 0.0), orb_icon: fluor::host::icon::Icon::from_vsf_bytes(APP_ORB_VSF).ok(), orb_scaled: (0, Vec::new()), locate_btn: None, tool_btn: None, toolbox_open: false, tool_rows: Vec::new(), pills, auto_check, travel, toolbox, marker_choice, colour_of_track: false, theme_list, area_list, search_list, track_list, tracks: TracksView::default(), tracks_version: 0, track_rows: Vec::new(), track_acts: Vec::new(), copy_btns: Vec::new(), copied: None, query: String::new(), search_box: None, query_dirty: false, search_pending: false, found: Vec::new(), picked: None, search_act: None, search_rows: Vec::new(), search_acts: Vec::new(), search_field: None, route_pills: Vec::new(), swap: false, card_top: None }
+        Panel { fonts: None, bare: false, font_cursor: Default::default(), open: false, dirty: true, ru: 1.0, stack: vec![Page::Layers], theme_rows: Vec::new(), edit_rows: Vec::new(), edit_scroll: 0.0, edit_extent: 0.0, press: None, sliders: Vec::new(), field_vals: [0.0; 4], held: None, edits: Vec::new(), hits, shown: vec![true; LAYERS.len()], group_open: GROUPS_OPEN, group_rows: Vec::new(), tree: Vec::new(), layer_open: None, field_open: None, theme_now: None, interval, interval_held: false, text_slider, text_pending: None, ru_request: None, label_scale: 1.0, touch: false, checks, text: TextRenderer::new(), buf: Vec::new(), painted: None, w: 0, h: 0, font: 16.0, gear: (0.0, 0.0, 0.0), panel_w: 0.0, theme_row: (0.0, 0.0, 0.0), slider: (0.0, 0.0, 0.0), slider_held: false, cache_max: CACHE_MIN + 1, strip_close: None, notice: None, notice_btn: None, notice_tapped: false, clear_measure: false, area_rows: Vec::new(), area_acts: Vec::new(), areas: AreasView::default(), update_rows: Vec::new(), update_acts: Vec::new(), updates: UpdatesView::default(), host_orb: None, safe: None, page_gear: (0.0, 0.0, 0.0), round: circle::Round::default(), load: None, past_data: false, replaying: false, layers_scroll: 0.0, layers_extent: 0.0, layers_press: None, layers_band: (0.0, 0.0), orb_icon: fluor::host::icon::Icon::from_vsf_bytes(APP_ORB_VSF).ok(), orb_scaled: (0, Vec::new()), locate_btn: None, tool_btn: None, toolbox_open: false, tool_rows: Vec::new(), pills, auto_check, travel, toolbox, marker_choice, colour_of_track: false, theme_list, area_list, search_list, track_list, tracks: TracksView::default(), tracks_version: 0, track_rows: Vec::new(), track_acts: Vec::new(), copy_btns: Vec::new(), copied: None, query: String::new(), search_box: None, query_dirty: false, search_pending: false, found: Vec::new(), picked: None, search_act: None, search_rows: Vec::new(), search_acts: Vec::new(), search_field: None, route_pills: Vec::new(), swap: false, card_top: None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -1103,6 +1105,19 @@ impl Panel {
 
     /// The orb the host draws, (centre x, centre y, radius) in screen pixels, or None for the panel to draw its own.
     /// ferros's safe circle, or None (every other host): the orb at its top, centred under the camera as every kist's is, and the column, the footer and the controls along the bottom kept inside it.
+    /// The map alone, while the pages are shut (the system's controls hidden).
+    pub fn set_bare(&mut self, bare: bool) {
+        if self.bare != bare {
+            self.bare = bare;
+            self.dirty = true;
+        }
+    }
+
+    /// Nothing of the panel shows or takes a touch: the controls hidden and the pages shut. Open pages stay as they are until they are shut.
+    pub fn is_bare(&self) -> bool {
+        self.bare && !self.open
+    }
+
     pub fn set_safe(&mut self, safe: Option<SafeCircle>) {
         if self.safe != safe {
             self.safe = safe;
@@ -1122,6 +1137,9 @@ impl Panel {
 
     /// The screen the panel's controls covered at its last paint, for the labeller to leave clear ([`labels::Labeller::set_keep_out`]): the orb and its name, the open column, the locate button and the toolbox, the strip or card, and the scale bar while the column is shut.
     pub fn label_keep_out(&self) -> Vec<[f32; 4]> {
+        if self.is_bare() {
+            return Vec::new();
+        }
         if self.round_on() {
             return self.round_keep_out();
         }
@@ -1550,6 +1568,9 @@ impl Panel {
 
     /// Whether a point is on the open panel's column (not the map beside it).
     pub fn covers(&self, x: f32, y: f32) -> bool {
+        if self.is_bare() {
+            return false;
+        }
         if self.round_on() {
             return self.open && !self.map_takes(x, y) || self.on_round_control(x, y);
         }
@@ -1865,6 +1886,9 @@ impl Panel {
     /// A tap at screen (x, y): true if the panel took it. The orb toggles the panel; a row flips its layer in `mask`.
     pub fn tap(&mut self, x: f32, y: f32, w: usize, h: usize, mask: &mut LayerMask, ctl: &mut Controls, _themes: &[Theme]) -> bool {
         self.layout(w, h);
+        if self.is_bare() {
+            return false;
+        }
         // On ferros the circle answers first (circle.rs); a page's body falls through to the page.
         if self.round_on() {
             if let Some(taken) = self.tap_round(x, y, ctl) {
@@ -2272,6 +2296,11 @@ impl Panel {
             }
         }
         if w == 0 || h == 0 {
+            return &self.buf;
+        }
+        // The map alone: the buffer is clear, and nothing was drawn to sum or to clear next time.
+        if self.is_bare() {
+            self.painted = Some((w, h, Vec::new()));
             return &self.buf;
         }
         let font = self.font;
@@ -3108,6 +3137,9 @@ impl Panel {
 
     /// A move while the slider is held: the budget follows the finger. True while it does.
     pub fn drag(&mut self, x: f32, y: f32, ctl: &mut Controls) -> bool {
+        if self.is_bare() {
+            return false;
+        }
         if self.round_on() {
             if let Some(v) = self.drag_round(x, y) {
                 return v;
