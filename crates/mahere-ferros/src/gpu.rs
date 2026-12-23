@@ -52,6 +52,10 @@ pub struct GpuMap {
     /// The region (and buffer) the next frame is planned into, and the one the last finished frame is in.
     next: usize,
     shown: usize,
+    /// What the last draw changed on the glass (fluor's `own_changed`): None the whole frame, else a box, empty when no frame finished (a still frame's strip between its first and its last, a frame planned and not yet run), so the window is not shown again for nothing.
+    changed: Option<PixelBox>,
+    /// The display's bake the last frame was planned with: a fold planned with another changes every pixel, not only the overlay's.
+    bake_last: Option<kernel::Bake>,
     /// A frame has been drawn into a buffer since the layout was made: until then a frame runs at once, so nothing unmade is shown.
     drawn: bool,
     /// By frame region: whether the frame planned there was made with the display's bake (kernel.rs `Bake`), so the window shows it baked (`baked`).
@@ -88,6 +92,8 @@ struct Ready {
     words: usize,
     nodes: usize,
     key: u64,
+    /// What it changes on the glass against the frame shown before it: None the whole frame (a map drawn), else the box the overlay changed in (a fold over the map kept).
+    changed: Option<PixelBox>,
 }
 
 /// The GPU service's held call on a thread of its own: a job's message in, its answer (its times, or why not) out.
@@ -273,6 +279,8 @@ impl GpuMap {
             ready: None,
             next: 0,
             shown: 0,
+            changed: None,
+            bake_last: None,
             drawn: false,
             baked: [false; 2],
             kernels: Vec::with_capacity(KERNELS),
@@ -308,6 +316,20 @@ impl GpuMap {
             return None;
         }
         self.surfaces.map(|s| s[self.shown].0)
+    }
+
+    /// What the last draw changed on the glass (fluor's `own_changed`): None the whole frame; an empty box when it finished no frame.
+    pub fn changed(&self) -> Option<PixelBox> {
+        self.changed
+    }
+
+    /// A finished frame now the one on the glass: its region shown, what it changed added to the draw's.
+    fn show(&mut self, region: usize, changed: Option<PixelBox>) {
+        self.shown = region;
+        self.changed = match (self.changed, changed) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            _ => None,
+        };
     }
 
     /// The last finished frame was made with the display's bake (fluor's `own_baked`).
@@ -397,6 +419,8 @@ impl GpuMap {
             (c.lat().to_bits(), c.lon().to_bits(), c.ppd.to_bits(), c.bearing().to_bits()).hash(&mut hs);
             hs.finish()
         };
+        // Nothing changed on the glass until a frame finishes in this draw.
+        self.changed = Some(PixelBox::EMPTY);
         let moved = cam != self.still.0;
         if moved {
             self.still = (cam, std::time::Instant::now(), false);
@@ -416,7 +440,7 @@ impl GpuMap {
                 r.job += 1;
                 self.stats.strips += 1;
                 if r.job == r.msgs.len() {
-                    self.shown = r.region;
+                    self.show(r.region, r.changed);
                     self.drawn = true;
                     self.count(r.us, r.words, r.nodes, r.kind);
                 } else {
@@ -436,7 +460,7 @@ impl GpuMap {
                 self.gpu.submit(r.msgs[0].clone())?;
                 if r.key == key {
                     let us = self.waited(r.kind)?;
-                    self.shown = r.region;
+                    self.show(r.region, r.changed);
                     self.count(us, r.words, r.nodes, r.kind);
                     return Ok(());
                 }
@@ -464,7 +488,7 @@ impl GpuMap {
         match inflight {
             Some(r) if self.pipelined => {
                 let us = self.waited(r.kind)?;
-                self.shown = r.region;
+                self.show(r.region, r.changed);
                 self.stats.wait_us += d(t, std::time::Instant::now());
                 self.count(us, r.words, r.nodes, r.kind);
                 self.ready = Some(ready);
@@ -474,12 +498,12 @@ impl GpuMap {
             _ => {
                 if let Some(r) = inflight {
                     self.waited(r.kind)?;
-                    self.shown = r.region;
+                    self.show(r.region, r.changed);
                 }
-                let (words, nodes, kind) = (ready.words, ready.nodes, ready.kind);
+                let (words, nodes, kind, changed) = (ready.words, ready.nodes, ready.kind, ready.changed);
                 self.gpu.submit(ready.msgs[0].clone())?;
                 let us = self.waited(kind)?;
-                self.shown = region;
+                self.show(region, changed);
                 self.stats.call_us += d(t, std::time::Instant::now());
                 self.drawn = true;
                 self.count(us, words, nodes, kind);
@@ -589,6 +613,7 @@ impl GpuMap {
             c.bake = fluor::host::ferros::bake().map(|b| kernel::Bake { k: b.k, m: b.m, g: b.g });
         }
         self.baked[region] = c.bake.is_some();
+        self.bake_last = c.bake;
         c.letters = lettered.map(|f| f.consts);
         c.samples = self.samples;
         // The map kept as the layer, for the frames after it that change only the overlay.
@@ -636,17 +661,20 @@ impl GpuMap {
         s.kernel_us += d(t5, t6);
         s.code_us += d(t6, t7);
         (s.faces, s.near, s.squares, s.samples) = (c.face_count, c.near, plan.roles[0].squares.len() + plan.roles[1].squares.len(), plan.samples);
-        Ok(Ready { region, kind: (self.samples > 1) as usize, msgs, job: 0, us: 0, words, nodes, key })
+        Ok(Ready { region, kind: (self.samples > 1) as usize, msgs, job: 0, us: 0, words, nodes, key, changed: None })
     }
 
     /// A frame that changes only the overlay (the panel, the marks, the bake): the overlay brought up to date in this region and folded over the map the layer holds (`kernel::recording_smash`), nothing of the map planned or drawn again (2026-11-29: a press on the panel over a still map ran the nine-sample map kernel, about 80 ms on the Pro).
     fn smash(&mut self, app: &mut DeviceApp<NoGpu>, w: usize, h: usize, region: usize, key: u64) -> Result<Ready, String> {
         let lay = self.lay.unwrap();
         let t0 = std::time::Instant::now();
-        self.overlay(app, w, h, region);
+        let boxes = self.overlay(app, w, h, region);
         app.map.drawn();
         let t1 = std::time::Instant::now();
         let bake = fluor::host::ferros::bake().map(|b| kernel::Bake { k: b.k, m: b.m, g: b.g });
+        // On the glass the fold differs from the frame before it only where the overlay changed: this region's copy was summed again over every box changed since its last frame, which holds every change since the frame shown (planned after it). Under another bake, every pixel.
+        let changed = (bake == self.bake_last).then_some(boxes);
+        self.bake_last = bake;
         self.baked[region] = bake.is_some();
         let s = kernel::Smash { w: w as u32, overlay: self.overlay_on, overlay_at: ((lay.regions[region] + kernel::OVERLAY) / 4) as u32, region: (lay.regions[region] / 4) as u32, bake };
         self.kernel(kernel::recording_smash(&s));
@@ -667,7 +695,7 @@ impl GpuMap {
         let d = |a: std::time::Instant, b: std::time::Instant| (b - a).as_micros() as u64;
         self.stats.overlay_us += d(t0, t1);
         self.stats.smashed += 1;
-        Ok(Ready { region, kind: 2, msgs: vec![msg], job: 0, us: 0, words, nodes, key })
+        Ok(Ready { region, kind: 2, msgs: vec![msg], job: 0, us: 0, words, nodes, key, changed })
     }
 
     /// The map layer's address in the GPU's view of the arena; the arena's start where there is none (a kernel without the layer never reads it).
@@ -729,7 +757,8 @@ impl GpuMap {
     }
 
     /// The panel and the screen's marks (compass, pins, the GPS) as the overlay, a resident layer in each frame region: painted again only when what they show changed, and only the box that changed summed into the region's copy. The globe's loading ring is the kernel's own (`kernel::Ring`), so it is not here.
-    fn overlay(&mut self, app: &mut DeviceApp<NoGpu>, w: usize, h: usize, region: usize) {
+    /// The box round what it summed into this region's copy (empty when nothing).
+    fn overlay(&mut self, app: &mut DeviceApp<NoGpu>, w: usize, h: usize, region: usize) -> PixelBox {
         use std::hash::{Hash, Hasher};
         // The route's line and the recorded track go with the marks: this map draws the lettering's glyphs, not its strokes (2026-11-28: "The route itself doesn't show"). As wide as the lettering draws them elsewhere (labels.rs: a third of its font).
         app.map.marks_lines = Some((app.panel.label_font_px() * 0.32).max(3.) * 0.5);
@@ -801,8 +830,9 @@ impl GpuMap {
         self.overlay_on = !(self.panel_boxes.is_empty() && app.map.marks_box().is_empty());
         let boxes = std::mem::take(&mut self.stale[region]);
         if boxes.is_empty() {
-            return;
+            return PixelBox::EMPTY;
         }
+        let mut all = PixelBox::EMPTY;
         // The panel's pixels with the marks under them (premultiplied RGBA bytes), straight into the arena over the stale box alone. The marks are a screen's (both keys are new together after a layout, so the marks are drawn before any sum).
         let marks = app.map.marks_canvas();
         let panel = app.panel.pixels();
@@ -811,11 +841,13 @@ impl GpuMap {
         // SAFETY: as `arena`: the region's overlay, a screen's words inside the block (`Layout::new`); the GPU reads this region only in the frame planned here, run after this returns.
         let out = unsafe { core::slice::from_raw_parts_mut(self.arena.add(at / 4), w * h) };
         for b in boxes {
+            all = all.union(b);
             arena::overlay_sum(marks, panel, w, b, out);
             self.stats.overlays += 1;
             self.stats.summed += b.area() as u64;
         }
         self.stats.overlay_parts[2] += us(t2, std::time::Instant::now());
+        all
     }
 }
 

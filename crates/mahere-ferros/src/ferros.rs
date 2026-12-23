@@ -213,6 +213,10 @@ impl FluorApp for App {
     fn own_surface(&self) -> Option<u64> {
         self.gpu.as_ref().and_then(|g| g.own_surface())
     }
+    /// What the GPU's draw changed on the glass: the whole frame for a map drawn, the overlay's box for a fold, nothing for a still frame's strip before its last (fluor's ferros host then shows nothing: each show was a compose of the whole window, which held the GPU the next strip waited on, ferros 2026-12-22).
+    fn own_changed(&self) -> Option<fluor::canvas::PixelRect> {
+        self.gpu.as_ref().and_then(|g| g.changed()).map(|b| fluor::canvas::PixelRect::new(b.x0, b.y0, b.x1, b.y1))
+    }
     fn opaque(&self) -> bool {
         self.gpu.is_some()
     }
