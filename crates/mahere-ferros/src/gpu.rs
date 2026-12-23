@@ -81,7 +81,10 @@ struct Ready {
     region: usize,
     /// What the GPU runs for it: 0 a moving frame (one sample), 1 a still one ([`kernel::STILL_SAMPLES`]), 2 the overlay folded over the map kept.
     kind: usize,
-    msg: Vec<u8>,
+    /// The service's messages: one, or a still frame's strips in order (`kernel::STILL_STRIPS`), the next of them `job`, their GPU µs so far `us`.
+    msgs: Vec<Vec<u8>>,
+    job: usize,
+    us: u64,
     words: usize,
     nodes: usize,
     key: u64,
@@ -191,6 +194,9 @@ struct Stats {
     summed: u64,
     /// Of the panel's µs, finding the box its pixels cover.
     panel_box_us: u64,
+    /// Still frames' strips drawn, and still frames dropped part drawn for a moving one.
+    strips: u64,
+    strips_dropped: u64,
     /// The last frame's letters handed over by the labeller, and the side of the labeller's atlas.
     lettered: (usize, usize),
 }
@@ -377,8 +383,33 @@ impl GpuMap {
             (c.lat().to_bits(), c.lon().to_bits(), c.ppd.to_bits(), c.bearing().to_bits()).hash(&mut hs);
             hs.finish()
         };
-        if cam != self.still.0 {
+        let moved = cam != self.still.0;
+        if moved {
             self.still = (cam, std::time::Instant::now(), false);
+        }
+        // A still frame drawn a strip a draw (`kernel::STILL_STRIPS`), the host taking its input between them: its next strip, or, the camera having moved, dropped for the moving frame (owner 2026-12-22, "very sticky/laggy": a touch waited behind the whole nine-sample frame, 76 to 92 ms on komodo).
+        if self.ready.as_ref().is_some_and(|r| r.msgs.len() > 1) {
+            let mut r = self.ready.take().unwrap();
+            if moved {
+                // Its region is neither shown nor running: the next frame is planned into it. The layer holds part of it, so nothing is folded over the layer until a whole frame is drawn again.
+                self.next = r.region;
+                self.layer_key = None;
+                self.stats.strips_dropped += 1;
+            } else {
+                self.gpu.submit(r.msgs[r.job].clone())?;
+                let us = self.gpu.wait()?;
+                r.us += us;
+                r.job += 1;
+                self.stats.strips += 1;
+                if r.job == r.msgs.len() {
+                    self.shown = r.region;
+                    self.drawn = true;
+                    self.count(r.us, r.words, r.nodes, r.kind);
+                } else {
+                    self.ready = Some(r);
+                }
+                return Ok(());
+            }
         }
         let samples = if self.still.1.elapsed() >= QUIET { kernel::STILL_SAMPLES } else { 1 };
         self.samples = samples;
@@ -388,7 +419,7 @@ impl GpuMap {
         let d = |a: std::time::Instant, b: std::time::Instant| (b - a).as_micros() as u64;
         let inflight = match self.ready.take() {
             Some(r) => {
-                self.gpu.submit(r.msg.clone())?;
+                self.gpu.submit(r.msgs[0].clone())?;
                 if r.key == key {
                     let us = self.gpu.wait()?;
                     self.shown = r.region;
@@ -415,6 +446,7 @@ impl GpuMap {
             self.next ^= 1;
         }
         let t = std::time::Instant::now();
+        let strips = ready.msgs.len() > 1;
         match inflight {
             Some(r) if self.pipelined => {
                 let us = self.gpu.wait()?;
@@ -423,15 +455,15 @@ impl GpuMap {
                 self.count(us, r.words, r.nodes, r.kind);
                 self.ready = Some(ready);
             }
-            // The first frame of a motion: kept for the next draw, which the host makes at once (`owes_frame`); the glass keeps the last finished frame meanwhile.
-            None if self.pipelined && self.drawn => self.ready = Some(ready),
+            // The first frame of a motion, and a still frame (drawn a strip a draw from the next): kept for the next draw, which the host makes at once (`owes_frame`); the glass keeps the last finished frame meanwhile.
+            None if (self.pipelined && self.drawn) || strips => self.ready = Some(ready),
             _ => {
                 if let Some(r) = inflight {
                     self.gpu.wait()?;
                     self.shown = r.region;
                 }
                 let (words, nodes, kind) = (ready.words, ready.nodes, ready.kind);
-                self.gpu.submit(ready.msg)?;
+                self.gpu.submit(ready.msgs[0].clone())?;
                 let us = self.gpu.wait()?;
                 self.shown = region;
                 self.stats.call_us += d(t, std::time::Instant::now());
@@ -458,8 +490,8 @@ impl GpuMap {
             let n = s.frames.max(1);
             let lay = self.lay.unwrap();
             println!(
-                "mahere: GPU {} frames ({} of them the overlay folded over the map kept), the kernel {} us a frame on the GPU (longest {}; moving {} at {} us, longest {}; still {} at {} us, longest {}; folds {} at {} us), {} words from {} nodes, {} faces in view ({}), {} squares, {} points; host per frame: plan {} us (view {}, plan {} [faces and points {}, desired {}, boxes and stand-ins {}, range {}], want {}), page table {} us, tables {} us, overlay {} us, record {} us, the kernel {} us ({} compiled at {} us each, {} bound), its words {} us, the call {} us, the wait for the GPU's frame {} us; the overlay a frame: panel {} us, marks {} us, sum {} us; {} panels painted ({} us each, {} of it finding its box), {} marks ({} us each), {} boxes summed ({} pixels and {} us each); {} cell planes written so far, {} wanted with no slot free ({} slots), {} frames held to a coarser depth to fit them (the last to depth {}); the pool {} cells, {} MiB ({} cells, {} MiB, holding planes not yet in a slot), the view wanting {} cells, {} on their way, {} withheld by the budget, {} of the terrain's squares with no cell (the loading mesh); the plans {} depths short of the scale's; the last frame's planes on screen {} from cells at the plan's depth, {} from coarser ones (at most {} depths), {} with no slot; {} slots holding a plane; so far {} planes taken off the CPU once written, {} cells forgotten with their slot (read again from the vault), {} planes written ahead into free slots, {} slots freed with their cell gone from the pool, {} planes found with neither a CPU copy nor a slot",
-                s.frames, s.smashed, s.gpu_us / n, s.gpu_max, s.by_kind[0].0, s.by_kind[0].1 / s.by_kind[0].0.max(1), s.by_kind[0].2, s.by_kind[1].0, s.by_kind[1].1 / s.by_kind[1].0.max(1), s.by_kind[1].2, s.by_kind[2].0, s.by_kind[2].1 / s.by_kind[2].0.max(1), s.words, s.nodes, s.faces, if s.near { "near" } else { "far" }, s.squares, s.samples, s.plan_us / n, s.plan_parts[0] / n, s.plan_parts[1] / n, s.plan_inner[0] / n, s.plan_inner[1] / n, s.plan_inner[2] / n, s.plan_inner[3] / n, s.plan_parts[2] / n, s.table_us / n, s.luts_us / n, s.overlay_us / n, s.record_us / n, s.kernel_us / n, s.compiled, s.compile_us / s.compiled.max(1), s.bound, s.code_us / n, s.call_us / n, s.wait_us / n, s.overlay_parts[0] / n, s.overlay_parts[1] / n, s.overlay_parts[2] / n, s.panels, s.overlay_parts[0] / s.panels.max(1), s.panel_box_us / s.panels.max(1), s.marks, s.overlay_parts[1] / s.marks.max(1), s.overlays, s.summed / s.overlays.max(1), s.overlay_parts[2] / s.overlays.max(1), self.slots.written, self.slots.starved, lay.slots, self.slots.capped, self.slots.cap, s.pool.0, s.pool.1 >> 20, s.staged.0, s.staged.1 >> 20, s.wants.0, s.wants.1, s.wants.2, s.empty, s.short, s.drawn.own, s.drawn.coarser, s.drawn.most, s.drawn.none, self.slots.used(), self.slots.released, self.slots.forgotten, self.slots.ahead, self.slots.freed, self.slots.orphans
+                "mahere: GPU {} frames ({} of them the overlay folded over the map kept), the kernel {} us a frame on the GPU (longest {}; moving {} at {} us, longest {}; still {} at {} us, longest {}, in {} strips, {} dropped part drawn; folds {} at {} us), {} words from {} nodes, {} faces in view ({}), {} squares, {} points; host per frame: plan {} us (view {}, plan {} [faces and points {}, desired {}, boxes and stand-ins {}, range {}], want {}), page table {} us, tables {} us, overlay {} us, record {} us, the kernel {} us ({} compiled at {} us each, {} bound), its words {} us, the call {} us, the wait for the GPU's frame {} us; the overlay a frame: panel {} us, marks {} us, sum {} us; {} panels painted ({} us each, {} of it finding its box), {} marks ({} us each), {} boxes summed ({} pixels and {} us each); {} cell planes written so far, {} wanted with no slot free ({} slots), {} frames held to a coarser depth to fit them (the last to depth {}); the pool {} cells, {} MiB ({} cells, {} MiB, holding planes not yet in a slot), the view wanting {} cells, {} on their way, {} withheld by the budget, {} of the terrain's squares with no cell (the loading mesh); the plans {} depths short of the scale's; the last frame's planes on screen {} from cells at the plan's depth, {} from coarser ones (at most {} depths), {} with no slot; {} slots holding a plane; so far {} planes taken off the CPU once written, {} cells forgotten with their slot (read again from the vault), {} planes written ahead into free slots, {} slots freed with their cell gone from the pool, {} planes found with neither a CPU copy nor a slot",
+                s.frames, s.smashed, s.gpu_us / n, s.gpu_max, s.by_kind[0].0, s.by_kind[0].1 / s.by_kind[0].0.max(1), s.by_kind[0].2, s.by_kind[1].0, s.by_kind[1].1 / s.by_kind[1].0.max(1), s.by_kind[1].2, s.strips, s.strips_dropped, s.by_kind[2].0, s.by_kind[2].1 / s.by_kind[2].0.max(1), s.words, s.nodes, s.faces, if s.near { "near" } else { "far" }, s.squares, s.samples, s.plan_us / n, s.plan_parts[0] / n, s.plan_parts[1] / n, s.plan_inner[0] / n, s.plan_inner[1] / n, s.plan_inner[2] / n, s.plan_inner[3] / n, s.plan_parts[2] / n, s.table_us / n, s.luts_us / n, s.overlay_us / n, s.record_us / n, s.kernel_us / n, s.compiled, s.compile_us / s.compiled.max(1), s.bound, s.code_us / n, s.call_us / n, s.wait_us / n, s.overlay_parts[0] / n, s.overlay_parts[1] / n, s.overlay_parts[2] / n, s.panels, s.overlay_parts[0] / s.panels.max(1), s.panel_box_us / s.panels.max(1), s.marks, s.overlay_parts[1] / s.marks.max(1), s.overlays, s.summed / s.overlays.max(1), s.overlay_parts[2] / s.overlays.max(1), self.slots.written, self.slots.starved, lay.slots, self.slots.capped, self.slots.cap, s.pool.0, s.pool.1 >> 20, s.staged.0, s.staged.1 >> 20, s.wants.0, s.wants.1, s.wants.2, s.empty, s.short, s.drawn.own, s.drawn.coarser, s.drawn.most, s.drawn.none, self.slots.used(), self.slots.released, self.slots.forgotten, self.slots.ahead, self.slots.freed, self.slots.orphans
             );
             if let Some(l) = self.letters.as_mut() {
                 let t = l.take_stats();
@@ -555,7 +587,14 @@ impl GpuMap {
             Some(s) => s[region].1,
             None => ARENA_VA + (lay.regions[region] + lay.frame_at) as u64,
         };
-        let msg = kernel::run_request(k, code_at as u64, &[frame, ARENA_VA, Self::layer_va(&lay)], (w * h).div_ceil(16) as u32);
+        // A still frame in strips, a run each, the first pixel of each in `kernel::SLOT_BASE` (warps whole: a strip starts on a multiple of 16).
+        let groups = (w * h).div_ceil(16) as u32;
+        let msgs = if self.samples > 1 {
+            let each = groups.div_ceil(kernel::STILL_STRIPS);
+            (0..groups).step_by(each as usize).map(|g0| kernel::run_request(k, code_at as u64, &[frame, ARENA_VA, Self::layer_va(&lay), (g0 as u64) << 4], each.min(groups - g0))).collect()
+        } else {
+            vec![kernel::run_request(k, code_at as u64, &[frame, ARENA_VA, Self::layer_va(&lay)], groups)]
+        };
         let (words, nodes) = (k.words.len(), k.kept);
         let t7 = std::time::Instant::now();
         let s = &mut self.stats;
@@ -568,7 +607,7 @@ impl GpuMap {
         s.kernel_us += d(t5, t6);
         s.code_us += d(t6, t7);
         (s.faces, s.near, s.squares, s.samples) = (c.face_count, c.near, plan.roles[0].squares.len() + plan.roles[1].squares.len(), plan.samples);
-        Ok(Ready { region, kind: (self.samples > 1) as usize, msg, words, nodes, key })
+        Ok(Ready { region, kind: (self.samples > 1) as usize, msgs, job: 0, us: 0, words, nodes, key })
     }
 
     /// A frame that changes only the overlay (the panel, the marks, the bake): the overlay brought up to date in this region and folded over the map the layer holds (`kernel::recording_smash`), nothing of the map planned or drawn again (2026-11-29: a press on the panel over a still map ran the nine-sample map kernel, about 80 ms on the Pro).
@@ -599,7 +638,7 @@ impl GpuMap {
         let d = |a: std::time::Instant, b: std::time::Instant| (b - a).as_micros() as u64;
         self.stats.overlay_us += d(t0, t1);
         self.stats.smashed += 1;
-        Ok(Ready { region, kind: 2, msg, words, nodes, key })
+        Ok(Ready { region, kind: 2, msgs: vec![msg], job: 0, us: 0, words, nodes, key })
     }
 
     /// The map layer's address in the GPU's view of the arena; the arena's start where there is none (a kernel without the layer never reads it).

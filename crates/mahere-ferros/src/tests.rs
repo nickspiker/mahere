@@ -431,6 +431,37 @@ fn the_fold_draws_what_the_search_drew() {
     }
 }
 
+/// A still frame's kernel as gpu.rs runs it: in `kernel::STILL_STRIPS` runs, each counting its invocations from 0 and its strip's first pixel in `kernel::SLOT_BASE`. Every pixel is written once (the frame starts filled with a word no pixel takes).
+fn surface_strips(k: &valhall::ssa::Compiled, words: &[u32], w: usize, h: usize) -> Vec<[u32; 3]> {
+    let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let px = (w * h).next_multiple_of(16);
+    bytes.resize(BYTES + 16 * px, 0);
+    for b in &mut bytes[BYTES..BYTES + 8 * px] {
+        *b = 0xEE;
+    }
+    let mut mem = Memory { base: VA, bytes };
+    let frame = VA + BYTES as u64;
+    let groups = (w * h).div_ceil(16) as u32;
+    let each = groups.div_ceil(kernel::STILL_STRIPS);
+    let mut runs = 0;
+    for g0 in (0..groups).step_by(each as usize) {
+        let mut uniforms = vec![frame, VA, frame + 8 * px as u64, (g0 as u64) << 4];
+        uniforms.extend_from_slice(&k.consts);
+        for g in 0..(each.min(groups - g0) << 4) {
+            run(&k.words, &uniforms, [g, 0], &mut mem);
+        }
+        runs += 1;
+    }
+    assert_eq!(runs, kernel::STILL_STRIPS, "the strips the frame is run in");
+    (0..w * h)
+        .map(|i| {
+            let (lo, hi) = (mem.read32(frame + 8 * i as u64), mem.read32(frame + 8 * i as u64 + 4));
+            assert!(lo != 0xEEEE_EEEE && hi != 0xEEEE_EEEE, "pixel {i} not written by any strip");
+            [lo & 0xFFFF, lo >> 16, hi & 0xFFFF]
+        })
+        .collect()
+}
+
 /// A still frame's samples a pixel (owner 2026-10-06: still frames anti-aliased): the kernel compiles and runs them, their average keeps the single sample's picture (its mean within three percent) and changes its edges (so it is not one sample taken again).
 #[test]
 fn a_still_frame_averages_its_samples() {
@@ -451,7 +482,7 @@ fn a_still_frame_averages_its_samples() {
     arena::tables(&luts, &plan, true, &lay, 0, &mut words);
     let c = arena::consts(&luts, &plan, &lay, 0, false, None);
     let one = surface(&kernel::record(&c), &words, w, h);
-    let nine = surface(&kernel::record(&kernel::Consts { samples: kernel::STILL_SAMPLES, ..c }), &words, w, h);
+    let nine = surface_strips(&kernel::record(&kernel::Consts { samples: kernel::STILL_SAMPLES, ..c }), &words, w, h);
     // The frame's mean working value, a channel at a time: averaging moves edges, not the picture (these cells are noise, every texel an edge, so a pixel's change says nothing alone).
     let mean = |f: &[[u32; 3]], k: usize| f.iter().map(|p| p[k] as f64).sum::<f64>() / f.len() as f64;
     let apart = (0..w * h).filter(|&i| one[i] != nine[i]).count();

@@ -24,6 +24,10 @@ pub const SLOT_LAYER: u8 = 2;
 
 /// Samples a side a still frame takes, averaged in light: three, nine a pixel, the other hosts' 3× (owner 2026-10-06: still frames anti-aliased at 3×, only pan, zoom and rotate drop to 1×). The nine copies of the map's branches need valhall's labels sized by the kernel (ferros 6ceb1c84; 64 held four copies).
 pub const STILL_SAMPLES: u32 = 3;
+/// A still frame is run in this many strips, a run each, so a touch waits for a strip, not the frame (owner 2026-12-22, "very sticky/laggy": the nine-sample frame was 76 to 92 ms on komodo, a strip about a moving frame's time).
+pub const STILL_STRIPS: u32 = 1 << 3;
+/// Uniform slot 3, a still frame's only: the first pixel of its strip, which its invocations count from ([`STILL_STRIPS`]).
+pub const SLOT_BASE: u8 = 3;
 
 /// The arena's layout, bytes from its start. The tables first: each line class (22) and land class (14) a row of `ROW` words, f16 pairs (linear red and green, then blue and the opacity over 255), then the hypsometric ramp (4096 rows: red and green, blue twice).
 pub const LINE_TAB: usize = 0;
@@ -393,9 +397,11 @@ pub fn record(c: &Consts) -> ssa::Compiled {
 /// The kernel for a frame with these constants, recorded and not compiled: its key says its structure, its params this frame's values (gpu.rs compiles each structure once).
 pub fn recording(c: &Consts) -> ssa::Recording {
     ssa::begin();
-    ssa::reserve(3);
+    // A still frame in strips: its invocations count from its strip's first pixel.
+    let strips = c.samples > 1;
+    ssa::reserve(3 + strips as u8);
     ssa::uniform_slots(64);
-    let i = ssa::gid();
+    let i = if strips { ssa::gid() + ssa::uniform(SLOT_BASE, 0) } else { ssa::gid() };
     let (x, y) = column_row(F::from_u32(i), c.w);
     let (sx, sy) = (x + 0.5, y + 0.5);
     let bg = C::param(c.bg);
