@@ -1296,7 +1296,7 @@ impl Panel {
         }
     }
 
-    /// The loading ring (owner 2026-11-27: "no animations and do a black/white stroke around the mahere orb. Black when not loaded, then filling with white like a clock around the disk ... change the colour depending on network conditions"): a stroke round the orb's edge, black, filled with white clockwise from the top by the share of the view's cells in, gone when they all are (the orb alone says the view is in); amber filling and the reason under the beads when they have stopped coming, "No finer map here" there for a moment after a wait where the view has nothing finer. Drawn as the state is, nothing easing.
+    /// The loading ring (owner 2026-11-27: "no animations and do a black/white stroke around the mahere orb. Black when not loaded, then filling with white like a clock around the disk ... change the colour depending on network conditions"): a stroke round the orb's edge, black, filled with white clockwise from the top by the share of the view's cells in, gone when they all are (the orb alone says the view is in); amber filling and the reason under the beads when they have stopped coming, "No finer map here" there for a moment after a wait where the view has nothing finer, and "Overzoom" in blue while the screen's centre is past the finest map. Drawn as the state is, nothing easing.
     pub(super) fn paint_loading(&mut self, canvas: &mut Canvas) {
         if self.host_orb.is_some() {
             return;
@@ -1312,10 +1312,16 @@ impl Panel {
         let words = match &self.load {
             Some(LoadState::Stalled(_, why)) => Some(why.clone()),
             Some(LoadState::NoFiner) => Some("No finer map here".to_string()),
+            // Past the finest map the blue rim says so in words, in its own blue (owner 2026-12-22: "Might put 'overzoom' in the same colour text so the user knows what it means").
+            _ if self.past_data => Some("Overzoom".to_string()),
             _ => None,
         };
         if let Some(s) = words {
-            let colour = if matches!(self.load, Some(LoadState::Stalled(..))) { STALLED } else { hue::text() };
+            let colour = match self.load {
+                Some(LoadState::Stalled(..)) => STALLED,
+                Some(LoadState::NoFiner) => hue::text(),
+                _ => PAST,
+            };
             let (x, y, width) = match self.safe {
                 Some(_) => (gx, gy + gr + self.round.u * 2.7, self.w as f32 * 0.6),
                 None => (gx - gr + font * 0.2, gy + gr + font * 0.9, self.w as f32 * 0.6),
