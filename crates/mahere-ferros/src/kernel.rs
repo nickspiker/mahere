@@ -34,9 +34,11 @@ pub const HYPSO_TAB: usize = 1 << 10;
 pub const FACES: usize = 128 << 10;
 pub const FACE_SHIFT: u32 = 5;
 pub const FACE_WORDS: usize = 1 << FACE_SHIFT;
-/// The page table's squares, a word each: the terrain's boxes, then the vector planes'; each the texel base of the cell standing in (its slot's word offset, below 2^27) | its texel shift (22 − its depth) << 27, or 0 for none.
+/// The page table's squares, a word each: the terrain's boxes, then the vector planes'; each the MiB of the block the standing-in cell's slot starts at (its texel base the MiB << `SLOT_MIB_WORDS`; the word offset itself held the block to 2^27 words, 512 MiB, and a GiB's slots past it would have run into the shift, 2026-12-22) | its texel shift (22 − its depth) << 27, or 0 for none (no slot starts in the block's first MiB, the frame region's).
 pub const SQUARES: usize = 256 << 10;
 pub const SQUARE_SHIFT: u32 = 27;
+/// A square's MiB to its texel base in words: a slot is a MiB, and every slot starts on one (`arena::Layout::new` rounds what comes before them to MiBs).
+pub const SLOT_MIB_WORDS: u32 = 18;
 /// The g2t codes' working values (256 words, 2^14 · atanh(c / 256), fluor's own table for its 8-bit pixels): the overlay's codes into the surface's values.
 pub const CODE_TAB: usize = 120 << 10;
 /// The overlay (premultiplied RGBA bytes, a word a pixel), then (`Out::Argb8`) the frame, a screen's words each; then the code and the cells' slots, placed by the host from the screen's size.
@@ -260,7 +262,7 @@ fn square(bx: &[U], cu: U, cv: U) -> U {
 
 /// A square's cell for the pixel at (u, v): its texel's word offset, and the cell's base (0: no cell).
 fn role_texel(sq: U, u: U, v: U, texel_words: u32) -> (U, U) {
-    let base = sq & U::splat((1 << SQUARE_SHIFT) - 1);
+    let base = (sq & U::splat((1 << SQUARE_SHIFT) - 1)) << SLOT_MIB_WORDS;
     let ts = sq >> SQUARE_SHIFT;
     let one = U::splat(1);
     let m = one.shl_by(ts) - one;

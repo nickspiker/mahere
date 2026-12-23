@@ -16,12 +16,12 @@ use mahere_engine::PixelBox;
 
 /// Mahere's block in the GPU's address space (ferros_sys::gpu `ARENA_VA`), and the most it can be: ferros's ceiling a client's GPU block (ferros_sys `GPU_BLOCK_MOST`, 512 MiB since 2026-11-13; 128 MiB, the whole fixed arena, before). A kernel that cannot say a region's size (before ferros 2026-11-11) gave the whole 64 MiB arena and fenced no surface in for the GPU.
 const ARENA_VA: u64 = 0x8000_0000;
-const ARENA_MOST: usize = 512 << 20;
+const ARENA_MOST: usize = 1 << 30;
 /// How long the camera rests before the still frame: as the desktop host waits (mahere-app gpu.rs `QUIET`).
 const QUIET: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// What Mahere asks for (ferros 2026-11-13, SYS_DMA x1 = 2): 2^29, 512 MiB. The 8a's 1080 x 2400 names 114 to 376 cells' planes of a MiB at the scale's depth (2026-11-12), and its frame regions take 24 MiB more; 256 MiB would hold the plans two or three depths short at a city, 512 the whole of them. Halved while the pool cannot give it, down to `BLOCK_LEAST_LOG` (32 MiB, what a kist holds at launch).
-const ASK_LOG: u32 = 29;
+/// What Mahere asks for (ferros 2026-11-13, SYS_DMA x1 = 2): 2^30, a GiB (2^29, 512 MiB, until 2026-12-22: at 1344 x 2992 its 445 slots were all held at a city, cells forgotten with their slot and read again; the owner: "I'd go for more memory", ferros 374e805e). The 8a's 1080 x 2400 names 114 to 376 cells' planes of a MiB at the scale's depth (2026-11-12), and its frame regions take 24 MiB more; 256 MiB would hold the plans two or three depths short at a city, 512 the whole of them. Halved while the pool cannot give it, down to `BLOCK_LEAST_LOG` (32 MiB, what a kist holds at launch).
+const ASK_LOG: u32 = 30;
 const BLOCK_LEAST_LOG: u32 = 25;
 const ARENA_BEFORE: usize = 64 << 20;
 /// The apps' surfaces in the GPU's address space (payloads/gpu `SURFACES_VA`) and where they start in memory (ferros cachemap SURFACES): an app's surface is its physical base's offset from there.
@@ -40,13 +40,13 @@ pub struct GpuMap {
     slots: Slots,
     /// By frame region: the style its ramp was written for.
     style: [Option<u64>; 2],
-    /// What the overlay shows (the panel's and the marks' keys), the box the panel's pixels cover, and whether the overlay holds anything.
+    /// What the overlay shows (the panel's and the marks' keys), the boxes the panel's pixels lie in, and whether the overlay holds anything.
     panel_key: Option<u64>,
     marks_key: Option<u64>,
-    panel_box: PixelBox,
+    panel_boxes: Vec<PixelBox>,
     overlay_on: bool,
-    /// By frame region: the box of the overlay that changed since that region's copy was last summed (each region's copy is a resident layer in the arena, updated by this box alone).
-    stale: [PixelBox; 2],
+    /// By frame region: the boxes of the overlay that changed since that region's copy was last summed (each region's copy is a resident layer in the arena, updated by these boxes alone; one box round the panel's orb and its scale was most of the screen, 2026-12-22).
+    stale: [Vec<PixelBox>; 2],
     /// The frame planned and recorded by the last draw and not yet run (pipelined).
     ready: Option<Ready>,
     /// The region (and buffer) the next frame is planned into, and the one the last finished frame is in.
@@ -79,6 +79,8 @@ const KERNELS: usize = 1 << 3;
 /// A frame planned and recorded: its region, the service's message, its kernel's size, and what it shows (`view_key`).
 struct Ready {
     region: usize,
+    /// What the GPU runs for it: 0 a moving frame (one sample), 1 a still one ([`kernel::STILL_SAMPLES`]), 2 the overlay folded over the map kept.
+    kind: usize,
     msg: Vec<u8>,
     words: usize,
     nodes: usize,
@@ -152,6 +154,8 @@ struct Stats {
     short: u8,
     gpu_us: u64,
     gpu_max: u64,
+    /// By [`Ready::kind`]: the frames, their GPU µs, the longest.
+    by_kind: [(u64, u64, u64); 3],
     plan_us: u64,
     /// The page table (its squares, and the cells first drawn written into their slots), then the line, land and hypsometric tables.
     table_us: u64,
@@ -243,9 +247,9 @@ impl GpuMap {
             style: [None; 2],
             panel_key: None,
             marks_key: None,
-            panel_box: PixelBox::EMPTY,
+            panel_boxes: Vec::new(),
             overlay_on: false,
-            stale: [PixelBox::EMPTY; 2],
+            stale: [Vec::new(), Vec::new()],
             ready: None,
             next: 0,
             shown: 0,
@@ -356,8 +360,8 @@ impl GpuMap {
             // Both regions' overlays made whole once, from the panel and marks painted afresh.
             self.panel_key = None;
             self.marks_key = None;
-            self.panel_box = PixelBox::EMPTY;
-            self.stale = [PixelBox::screen(w, h); 2];
+            self.panel_boxes.clear();
+            self.stale = [vec![PixelBox::screen(w, h)], vec![PixelBox::screen(w, h)]];
             self.style = [None; 2];
             self.ready = None;
             self.drawn = false;
@@ -388,7 +392,7 @@ impl GpuMap {
                 if r.key == key {
                     let us = self.gpu.wait()?;
                     self.shown = r.region;
-                    self.count(us, r.words, r.nodes);
+                    self.count(us, r.words, r.nodes, r.kind);
                     return Ok(());
                 }
                 Some(r)
@@ -416,7 +420,7 @@ impl GpuMap {
                 let us = self.gpu.wait()?;
                 self.shown = r.region;
                 self.stats.wait_us += d(t, std::time::Instant::now());
-                self.count(us, r.words, r.nodes);
+                self.count(us, r.words, r.nodes, r.kind);
                 self.ready = Some(ready);
             }
             // The first frame of a motion: kept for the next draw, which the host makes at once (`owes_frame`); the glass keeps the last finished frame meanwhile.
@@ -426,22 +430,24 @@ impl GpuMap {
                     self.gpu.wait()?;
                     self.shown = r.region;
                 }
-                let (words, nodes) = (ready.words, ready.nodes);
+                let (words, nodes, kind) = (ready.words, ready.nodes, ready.kind);
                 self.gpu.submit(ready.msg)?;
                 let us = self.gpu.wait()?;
                 self.shown = region;
                 self.stats.call_us += d(t, std::time::Instant::now());
                 self.drawn = true;
-                self.count(us, words, nodes);
+                self.count(us, words, nodes, kind);
             }
         }
         Ok(())
     }
 
     /// A frame drawn by the GPU: counted, and the report every ten seconds.
-    fn count(&mut self, us: u64, words: usize, nodes: usize) {
+    fn count(&mut self, us: u64, words: usize, nodes: usize, kind: usize) {
         let s = &mut self.stats;
         s.frames += 1;
+        let k = &mut s.by_kind[kind];
+        *k = (k.0 + 1, k.1 + us, k.2.max(us));
         s.gpu_us += us;
         s.gpu_max = s.gpu_max.max(us);
         s.words = words;
@@ -452,8 +458,8 @@ impl GpuMap {
             let n = s.frames.max(1);
             let lay = self.lay.unwrap();
             println!(
-                "mahere: GPU {} frames ({} of them the overlay folded over the map kept), the kernel {} us a frame on the GPU (longest {}), {} words from {} nodes, {} faces in view ({}), {} squares, {} points; host per frame: plan {} us (view {}, plan {} [faces and points {}, desired {}, boxes and stand-ins {}, range {}], want {}), page table {} us, tables {} us, overlay {} us, record {} us, the kernel {} us ({} compiled at {} us each, {} bound), its words {} us, the call {} us, the wait for the GPU's frame {} us; the overlay a frame: panel {} us, marks {} us, sum {} us; {} panels painted ({} us each, {} of it finding its box), {} marks ({} us each), {} boxes summed ({} pixels and {} us each); {} cell planes written so far, {} wanted with no slot free ({} slots), {} frames held to a coarser depth to fit them (the last to depth {}); the pool {} cells, {} MiB ({} cells, {} MiB, holding planes not yet in a slot), the view wanting {} cells, {} on their way, {} withheld by the budget, {} of the terrain's squares with no cell (the loading mesh); the plans {} depths short of the scale's; the last frame's planes on screen {} from cells at the plan's depth, {} from coarser ones (at most {} depths), {} with no slot; {} slots holding a plane; so far {} planes taken off the CPU once written, {} cells forgotten with their slot (read again from the vault), {} planes written ahead into free slots, {} slots freed with their cell gone from the pool, {} planes found with neither a CPU copy nor a slot",
-                s.frames, s.smashed, s.gpu_us / n, s.gpu_max, s.words, s.nodes, s.faces, if s.near { "near" } else { "far" }, s.squares, s.samples, s.plan_us / n, s.plan_parts[0] / n, s.plan_parts[1] / n, s.plan_inner[0] / n, s.plan_inner[1] / n, s.plan_inner[2] / n, s.plan_inner[3] / n, s.plan_parts[2] / n, s.table_us / n, s.luts_us / n, s.overlay_us / n, s.record_us / n, s.kernel_us / n, s.compiled, s.compile_us / s.compiled.max(1), s.bound, s.code_us / n, s.call_us / n, s.wait_us / n, s.overlay_parts[0] / n, s.overlay_parts[1] / n, s.overlay_parts[2] / n, s.panels, s.overlay_parts[0] / s.panels.max(1), s.panel_box_us / s.panels.max(1), s.marks, s.overlay_parts[1] / s.marks.max(1), s.overlays, s.summed / s.overlays.max(1), s.overlay_parts[2] / s.overlays.max(1), self.slots.written, self.slots.starved, lay.slots, self.slots.capped, self.slots.cap, s.pool.0, s.pool.1 >> 20, s.staged.0, s.staged.1 >> 20, s.wants.0, s.wants.1, s.wants.2, s.empty, s.short, s.drawn.own, s.drawn.coarser, s.drawn.most, s.drawn.none, self.slots.used(), self.slots.released, self.slots.forgotten, self.slots.ahead, self.slots.freed, self.slots.orphans
+                "mahere: GPU {} frames ({} of them the overlay folded over the map kept), the kernel {} us a frame on the GPU (longest {}; moving {} at {} us, longest {}; still {} at {} us, longest {}; folds {} at {} us), {} words from {} nodes, {} faces in view ({}), {} squares, {} points; host per frame: plan {} us (view {}, plan {} [faces and points {}, desired {}, boxes and stand-ins {}, range {}], want {}), page table {} us, tables {} us, overlay {} us, record {} us, the kernel {} us ({} compiled at {} us each, {} bound), its words {} us, the call {} us, the wait for the GPU's frame {} us; the overlay a frame: panel {} us, marks {} us, sum {} us; {} panels painted ({} us each, {} of it finding its box), {} marks ({} us each), {} boxes summed ({} pixels and {} us each); {} cell planes written so far, {} wanted with no slot free ({} slots), {} frames held to a coarser depth to fit them (the last to depth {}); the pool {} cells, {} MiB ({} cells, {} MiB, holding planes not yet in a slot), the view wanting {} cells, {} on their way, {} withheld by the budget, {} of the terrain's squares with no cell (the loading mesh); the plans {} depths short of the scale's; the last frame's planes on screen {} from cells at the plan's depth, {} from coarser ones (at most {} depths), {} with no slot; {} slots holding a plane; so far {} planes taken off the CPU once written, {} cells forgotten with their slot (read again from the vault), {} planes written ahead into free slots, {} slots freed with their cell gone from the pool, {} planes found with neither a CPU copy nor a slot",
+                s.frames, s.smashed, s.gpu_us / n, s.gpu_max, s.by_kind[0].0, s.by_kind[0].1 / s.by_kind[0].0.max(1), s.by_kind[0].2, s.by_kind[1].0, s.by_kind[1].1 / s.by_kind[1].0.max(1), s.by_kind[1].2, s.by_kind[2].0, s.by_kind[2].1 / s.by_kind[2].0.max(1), s.words, s.nodes, s.faces, if s.near { "near" } else { "far" }, s.squares, s.samples, s.plan_us / n, s.plan_parts[0] / n, s.plan_parts[1] / n, s.plan_inner[0] / n, s.plan_inner[1] / n, s.plan_inner[2] / n, s.plan_inner[3] / n, s.plan_parts[2] / n, s.table_us / n, s.luts_us / n, s.overlay_us / n, s.record_us / n, s.kernel_us / n, s.compiled, s.compile_us / s.compiled.max(1), s.bound, s.code_us / n, s.call_us / n, s.wait_us / n, s.overlay_parts[0] / n, s.overlay_parts[1] / n, s.overlay_parts[2] / n, s.panels, s.overlay_parts[0] / s.panels.max(1), s.panel_box_us / s.panels.max(1), s.marks, s.overlay_parts[1] / s.marks.max(1), s.overlays, s.summed / s.overlays.max(1), s.overlay_parts[2] / s.overlays.max(1), self.slots.written, self.slots.starved, lay.slots, self.slots.capped, self.slots.cap, s.pool.0, s.pool.1 >> 20, s.staged.0, s.staged.1 >> 20, s.wants.0, s.wants.1, s.wants.2, s.empty, s.short, s.drawn.own, s.drawn.coarser, s.drawn.most, s.drawn.none, self.slots.used(), self.slots.released, self.slots.forgotten, self.slots.ahead, self.slots.freed, self.slots.orphans
             );
             if let Some(l) = self.letters.as_mut() {
                 let t = l.take_stats();
@@ -562,7 +568,7 @@ impl GpuMap {
         s.kernel_us += d(t5, t6);
         s.code_us += d(t6, t7);
         (s.faces, s.near, s.squares, s.samples) = (c.face_count, c.near, plan.roles[0].squares.len() + plan.roles[1].squares.len(), plan.samples);
-        Ok(Ready { region, msg, words, nodes, key })
+        Ok(Ready { region, kind: (self.samples > 1) as usize, msg, words, nodes, key })
     }
 
     /// A frame that changes only the overlay (the panel, the marks, the bake): the overlay brought up to date in this region and folded over the map the layer holds (`kernel::recording_smash`), nothing of the map planned or drawn again (2026-11-29: a press on the panel over a still map ran the nine-sample map kernel, about 80 ms on the Pro).
@@ -593,7 +599,7 @@ impl GpuMap {
         let d = |a: std::time::Instant, b: std::time::Instant| (b - a).as_micros() as u64;
         self.stats.overlay_us += d(t0, t1);
         self.stats.smashed += 1;
-        Ok(Ready { region, msg, words, nodes, key })
+        Ok(Ready { region, kind: 2, msg, words, nodes, key })
     }
 
     /// The map layer's address in the GPU's view of the arena; the arena's start where there is none (a kernel without the layer never reads it).
@@ -687,35 +693,45 @@ impl GpuMap {
         });
         let t0 = std::time::Instant::now();
         // A change goes into both regions' stale boxes: this region's copy is brought up to date now, the other's when its next frame comes.
-        let mut changed = PixelBox::EMPTY;
+        let mut changed: Vec<PixelBox> = Vec::new();
         // Its key moved, or the panel asked (`DeviceApp::panel_changed`: a font pack loaded, a press, a card's text; the key holds none of them).
         if self.panel_key != Some(panel_key) || std::mem::take(&mut app.panel_changed) {
             self.panel_key = Some(panel_key);
             app.paint_panel(w, h);
-            let p = app.panel.pixels();
             let tb = std::time::Instant::now();
-            let b = if p.len() == w * h { arena::panel_box(p, w) } else { PixelBox::EMPTY };
+            // The boxes the panel drew in, as it names them (the circle's screen); else the box of its pixels that show, found.
+            let boxes = match app.panel.painted() {
+                Some(b) => b.to_vec(),
+                None => {
+                    let p = app.panel.pixels();
+                    vec![if p.len() == w * h { arena::panel_box(p, w) } else { PixelBox::EMPTY }]
+                }
+            };
             self.stats.panel_box_us += tb.elapsed().as_micros() as u64;
-            changed = changed.union(self.panel_box).union(b);
-            self.panel_box = b;
+            changed.append(&mut self.panel_boxes);
+            changed.extend_from_slice(&boxes);
+            self.panel_boxes = PixelBox::merged(boxes);
             self.stats.panels += 1;
         }
         let t1 = std::time::Instant::now();
         if self.marks_key != Some(marks_key) {
             self.marks_key = Some(marks_key);
-            changed = changed.union(app.map.overlay_marks(w, h, true, false).1);
+            changed.push(app.map.overlay_marks(w, h, true, false).1);
             self.stats.marks += 1;
         }
         let t2 = std::time::Instant::now();
         let us = |a: std::time::Instant, b: std::time::Instant| (b - a).as_micros() as u64;
         self.stats.overlay_parts[0] += us(t0, t1);
         self.stats.overlay_parts[1] += us(t1, t2);
-        for s in &mut self.stale {
-            *s = s.union(changed);
+        if !changed.is_empty() {
+            for s in &mut self.stale {
+                s.extend_from_slice(&changed);
+                *s = PixelBox::merged(std::mem::take(s));
+            }
         }
-        self.overlay_on = !(self.panel_box.is_empty() && app.map.marks_box().is_empty());
-        let b = std::mem::replace(&mut self.stale[region], PixelBox::EMPTY);
-        if b.is_empty() {
+        self.overlay_on = !(self.panel_boxes.is_empty() && app.map.marks_box().is_empty());
+        let boxes = std::mem::take(&mut self.stale[region]);
+        if boxes.is_empty() {
             return;
         }
         // The panel's pixels with the marks under them (premultiplied RGBA bytes), straight into the arena over the stale box alone. The marks are a screen's (both keys are new together after a layout, so the marks are drawn before any sum).
@@ -725,10 +741,12 @@ impl GpuMap {
         let at = self.lay.unwrap().regions[region] + kernel::OVERLAY;
         // SAFETY: as `arena`: the region's overlay, a screen's words inside the block (`Layout::new`); the GPU reads this region only in the frame planned here, run after this returns.
         let out = unsafe { core::slice::from_raw_parts_mut(self.arena.add(at / 4), w * h) };
-        arena::overlay_sum(marks, panel, w, b, out);
+        for b in boxes {
+            arena::overlay_sum(marks, panel, w, b, out);
+            self.stats.overlays += 1;
+            self.stats.summed += b.area() as u64;
+        }
         self.stats.overlay_parts[2] += us(t2, std::time::Instant::now());
-        self.stats.overlays += 1;
-        self.stats.summed += b.area() as u64;
     }
 }
 

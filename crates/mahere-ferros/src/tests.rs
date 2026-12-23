@@ -208,7 +208,7 @@ fn located(cam: &Camera, pool: &mut Pool, w: usize, h: usize) -> (i64, usize, us
             // The terrain's square and texel for the kernel's own (u, v), as the host's page table and the CPU's texel index have them.
             let sq = plan.roles[0].square(plan.faces[f].diamond, gu, gv).map_or(0, |s| words[kernel::SQUARES / 4 + s]);
             let ts = sq >> kernel::SQUARE_SHIFT;
-            let base = sq & ((1 << kernel::SQUARE_SHIFT) - 1);
+            let base = (sq & ((1 << kernel::SQUARE_SHIFT) - 1)) << kernel::SLOT_MIB_WORDS;
             let m = (1u32 << ts) - 1;
             let ti = (((gv >> ts) & 255) << 9) | (((gu >> ts) & 255) << 1) | (((gu & m) + (gv & m)) >> ts) & 1;
             if at(2) != sq || at(3) != base + 2 * ti {
@@ -1193,4 +1193,17 @@ fn run_request_is_the_services_op_10() {
         assert_eq!(request::run_uniform(&msg, j), *a);
     }
     assert_eq!(&msg[request::RUN_HEAD + 8 * n..], b"\x06mahere\x03map");
+}
+
+/// A GiB block's slots all start on a MiB, and the last one's MiB fits below the square's texel shift (2026-12-22: the word offset a square held reached only 512 MiB).
+#[test]
+fn a_gib_blocks_slots_fit_their_squares() {
+    for (w, h) in [(1344, 2992), (1080, 2400)] {
+        let lay = Layout::new(w, h, 1 << 30, kernel::Out::Surface).unwrap();
+        assert_eq!(lay.slots_at % arena::SLOT, 0, "the slots start on a MiB");
+        let last = (lay.slots_at + (lay.slots - 1) * arena::SLOT) >> 20;
+        assert!(last < 1 << kernel::SQUARE_SHIFT, "the last slot's MiB below the shift");
+        assert!(last << kernel::SLOT_MIB_WORDS < 1 << 28, "its texel base a word of the GiB");
+        assert!(lay.slots > 900, "a GiB holds {} slots at {w} x {h}", lay.slots);
+    }
 }

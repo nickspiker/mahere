@@ -850,6 +850,8 @@ pub struct Panel {
     fonts: Option<std::sync::Arc<fonts::FontPacks>>,
     font_cursor: fonts::FontCursor,
     buf: Vec<u32>,
+    /// The boxes the last paint drew in ([`Panel::painted`]), with the size it was painted at: the next paint clears them alone, not the whole buffer. None after a paint that does not name its boxes (the side column's), and the next paint clears it all.
+    painted: Option<(usize, usize, Vec<mahere_engine::PixelBox>)>,
     w: usize,
     h: usize,
     font: f32,
@@ -1073,7 +1075,7 @@ impl Panel {
         let pills = Pills::new(hits + 1000);
         let interval = Slider::new(&mut hits, 0.0, 0.0, 10.0, 10.0, 0.0);
         let text_slider = Slider::new(&mut hits, 0.0, 0.0, 10.0, 10.0, text_pos(1.0));
-        Panel { fonts: None, font_cursor: Default::default(), open: false, dirty: true, ru: 1.0, stack: vec![Page::Layers], theme_rows: Vec::new(), edit_rows: Vec::new(), edit_scroll: 0.0, edit_extent: 0.0, press: None, sliders: Vec::new(), field_vals: [0.0; 4], held: None, edits: Vec::new(), hits, shown: vec![true; LAYERS.len()], group_open: GROUPS_OPEN, group_rows: Vec::new(), tree: Vec::new(), layer_open: None, field_open: None, theme_now: None, interval, interval_held: false, text_slider, text_pending: None, ru_request: None, label_scale: 1.0, touch: false, checks, text: TextRenderer::new(), buf: Vec::new(), w: 0, h: 0, font: 16.0, gear: (0.0, 0.0, 0.0), panel_w: 0.0, theme_row: (0.0, 0.0, 0.0), slider: (0.0, 0.0, 0.0), slider_held: false, cache_max: CACHE_MIN + 1, strip_close: None, notice: None, notice_btn: None, notice_tapped: false, clear_measure: false, area_rows: Vec::new(), area_acts: Vec::new(), areas: AreasView::default(), update_rows: Vec::new(), update_acts: Vec::new(), updates: UpdatesView::default(), host_orb: None, safe: None, page_gear: (0.0, 0.0, 0.0), round: circle::Round::default(), load: None, past_data: false, replaying: false, layers_scroll: 0.0, layers_extent: 0.0, layers_press: None, layers_band: (0.0, 0.0), orb_icon: fluor::host::icon::Icon::from_vsf_bytes(APP_ORB_VSF).ok(), orb_scaled: (0, Vec::new()), locate_btn: None, tool_btn: None, toolbox_open: false, tool_rows: Vec::new(), pills, auto_check, travel, toolbox, marker_choice, colour_of_track: false, theme_list, area_list, search_list, track_list, tracks: TracksView::default(), tracks_version: 0, track_rows: Vec::new(), track_acts: Vec::new(), copy_btns: Vec::new(), copied: None, query: String::new(), search_box: None, query_dirty: false, search_pending: false, found: Vec::new(), picked: None, search_act: None, search_rows: Vec::new(), search_acts: Vec::new(), search_field: None, route_pills: Vec::new(), swap: false, card_top: None }
+        Panel { fonts: None, font_cursor: Default::default(), open: false, dirty: true, ru: 1.0, stack: vec![Page::Layers], theme_rows: Vec::new(), edit_rows: Vec::new(), edit_scroll: 0.0, edit_extent: 0.0, press: None, sliders: Vec::new(), field_vals: [0.0; 4], held: None, edits: Vec::new(), hits, shown: vec![true; LAYERS.len()], group_open: GROUPS_OPEN, group_rows: Vec::new(), tree: Vec::new(), layer_open: None, field_open: None, theme_now: None, interval, interval_held: false, text_slider, text_pending: None, ru_request: None, label_scale: 1.0, touch: false, checks, text: TextRenderer::new(), buf: Vec::new(), painted: None, w: 0, h: 0, font: 16.0, gear: (0.0, 0.0, 0.0), panel_w: 0.0, theme_row: (0.0, 0.0, 0.0), slider: (0.0, 0.0, 0.0), slider_held: false, cache_max: CACHE_MIN + 1, strip_close: None, notice: None, notice_btn: None, notice_tapped: false, clear_measure: false, area_rows: Vec::new(), area_acts: Vec::new(), areas: AreasView::default(), update_rows: Vec::new(), update_acts: Vec::new(), updates: UpdatesView::default(), host_orb: None, safe: None, page_gear: (0.0, 0.0, 0.0), round: circle::Round::default(), load: None, past_data: false, replaying: false, layers_scroll: 0.0, layers_extent: 0.0, layers_press: None, layers_band: (0.0, 0.0), orb_icon: fluor::host::icon::Icon::from_vsf_bytes(APP_ORB_VSF).ok(), orb_scaled: (0, Vec::new()), locate_btn: None, tool_btn: None, toolbox_open: false, tool_rows: Vec::new(), pills, auto_check, travel, toolbox, marker_choice, colour_of_track: false, theme_list, area_list, search_list, track_list, tracks: TracksView::default(), tracks_version: 0, track_rows: Vec::new(), track_acts: Vec::new(), copy_btns: Vec::new(), copied: None, query: String::new(), search_box: None, query_dirty: false, search_pending: false, found: Vec::new(), picked: None, search_act: None, search_rows: Vec::new(), search_acts: Vec::new(), search_field: None, route_pills: Vec::new(), swap: false, card_top: None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -2255,8 +2257,20 @@ impl Panel {
                 self.pop();
             }
         }
-        self.buf.clear();
-        self.buf.resize(w * h, 0);
+        // Only what the last paint drew is cleared, when it named it at this size: the whole buffer is 16 MiB at 1344 x 2992, and clearing it was a quarter of a paint (2026-12-22, a profile of the closed circle).
+        match self.painted.take() {
+            Some((pw, ph, boxes)) if (pw, ph) == (w, h) && self.buf.len() == w * h => {
+                for b in boxes {
+                    for y in b.y0..b.y1 {
+                        self.buf[y * w + b.x0..y * w + b.x1].fill(0);
+                    }
+                }
+            }
+            _ => {
+                self.buf.clear();
+                self.buf.resize(w * h, 0);
+            }
+        }
         if w == 0 || h == 0 {
             return &self.buf;
         }
@@ -2695,6 +2709,11 @@ impl Panel {
     /// The panel as last painted, fluor's pixels.
     pub fn pixels(&self) -> &[u32] {
         &self.buf
+    }
+
+    /// The boxes the last paint drew in, when it named them (the circle's screen): nothing outside them shows, so a host sums these alone instead of finding the box of what shows.
+    pub fn painted(&self) -> Option<&[mahere_engine::PixelBox]> {
+        self.painted.as_ref().map(|p| &p.2[..])
     }
 
     pub fn overlay_rgba(&self, marks: &[u32], w: usize, h: usize) -> Vec<u8> {

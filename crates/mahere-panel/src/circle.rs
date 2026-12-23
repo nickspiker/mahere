@@ -33,6 +33,8 @@ pub(crate) enum CapAct {
 /// The circle's state and the places its last layout and paint found.
 #[derive(Default)]
 pub(crate) struct Round {
+    /// The boxes a paint of the circle's screen drew in, one a group of what it drew (the orb, its ring and words, the beads, the tool, the scale or the cap): [`Panel::painted`].
+    cuts: Vec<mahere_engine::PixelBox>,
     /// The open page's offset while a swipe turns it, pixels (left negative): the finger's while it is down, the snap's after.
     pub turn: f32,
     /// The page a released turn lands on, relative to the open one: -1, 0 or +1.
@@ -104,6 +106,7 @@ fn shape(canvas: &mut Canvas, bx: [f32; 4], colour: u32, dist: impl Fn(f32, f32)
     let y0 = bx[1].floor().max(0.) as usize;
     let x1 = (bx[2].ceil().max(0.) as usize).min(w);
     let y1 = (bx[3].ceil().max(0.) as usize).min(h);
+    canvas.damage.add_bounds(x0, y0, x1, y1);
     for y in y0..y1 {
         for x in x0..x1 {
             let d = dist(x as f32 + 0.5, y as f32 + 0.5);
@@ -123,6 +126,9 @@ fn cap_ground(canvas: &mut Canvas, c: SafeCircle, top: f32, colour: u32) {
     let (w, h) = (canvas.width, canvas.height);
     // WHY: the cap's top is laid out from the circle's foot and may sit above the frame's top on a short frame; PROOF: a negative row would wrap in the cast.
     let y0 = (top - 2.).floor().max(0.) as usize;
+    // The rows' widest reach, the circle's width and the edge's pixels, for the damage (the left edge past the frame's casts to 0, the cast saturating).
+    // WHY the min: the circle is wider than the frame on a phone; PROOF: the damage clears rows of the buffer by it, and a right edge past the frame would run into the next row and past the buffer's end.
+    canvas.damage.add_bounds((c.cx - c.r - 3.).floor() as usize, y0, ((c.cx + c.r + 3.).ceil() as usize).min(w), h);
     for y in y0..h {
         let py = y as f32 + 0.5;
         let dy = py - c.cy;
@@ -370,6 +376,7 @@ fn turned_text(canvas: &mut Canvas, text: &mut TextRenderer, s: &str, x: f32, y:
     // WHY: a title near a page's edge mid-turn reaches off the frame; PROOF: an unclipped box indexes outside the buffer.
     let (x0, y0) = ((x - reach).floor().max(0.) as usize, (y - reach).floor().max(0.) as usize);
     let (x1, y1) = (((x + reach).ceil().max(0.) as usize).min(w), ((y + reach).ceil().max(0.) as usize).min(h));
+    canvas.damage.add_bounds(x0, y0, x1, y1);
     let sample = |sx: f32, sy: f32| -> [f32; 4] {
         // The scratch is read where it is: outside it, nothing.
         let (fx, fy) = (sx - 0.5, sy - 0.5);
@@ -527,6 +534,11 @@ impl Panel {
         // The orb first: its pixels are set, not composited, so nothing may be under them yet.
         self.paint_orb(orb, false);
         let (w, h) = (self.w, self.h);
+        // The orb's square, with the two pixels of its edge and of the gear's disc drawn where it has no image (the left and top edges past the frame cast to 0, the cast saturating).
+        // WHY the mins: the orb sits near the frame's top and may reach past an edge at a large interface; PROOF: the box clears and sums rows of the buffer by it, and an edge past the frame would run into the next row or past the end.
+        let (gx, gy, gr) = self.gear;
+        self.round.cuts.clear();
+        self.round.cuts.push(mahere_engine::PixelBox { x0: (gx - gr - 2.).floor() as usize, y0: (gy - gr - 2.).floor() as usize, x1: ((gx + gr + 2.).ceil() as usize).min(w), y1: ((gy + gr + 2.).ceil() as usize).min(h) });
         let mut buf = std::mem::take(&mut self.buf);
         let mut damage = Damage::new();
         let mut canvas = Canvas::new(&mut buf, w, h, &mut damage);
@@ -546,7 +558,9 @@ impl Panel {
         self.round.cap_beads.clear();
         self.round.cap_top = None;
         self.paint_loading(&mut canvas);
+        self.cut(&mut canvas);
         self.paint_recording(&mut canvas, &ctl);
+        self.cut(&mut canvas);
         if !self.open {
             self.paint_round_map(&mut canvas, &ctl, r, measure);
         } else if self.page() == Page::Search {
@@ -554,9 +568,20 @@ impl Panel {
         } else {
             self.paint_split(&mut canvas, mask, ctl, r, themes);
         }
+        self.cut(&mut canvas);
         drop(canvas);
         self.buf = buf;
+        self.painted = Some((w, h, mahere_engine::PixelBox::merged(std::mem::take(&mut self.round.cuts))));
         &self.buf
+    }
+
+    /// What the canvas was drawn in since the last cut, a box of its own; the damage begun again.
+    fn cut(&mut self, canvas: &mut Canvas) {
+        let b = canvas.damage.bbox();
+        if !b.is_empty() {
+            self.round.cuts.push(mahere_engine::PixelBox { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 });
+        }
+        canvas.damage.clear();
     }
 
     /// While a track records: a ring round the orb filling with the hour's minutes (full at the hour, empty again after), and the distance and time under the orb.
@@ -623,10 +648,12 @@ impl Panel {
             }
         }
         bead(canvas, &mut self.text, Mark::Tool(current), (tx, ty, tr), current != Pick::Info, false, pen);
+        self.cut(canvas);
         let marks = [Mark::Search, Mark::Layers, Mark::Locate, Mark::Compass(r.heading_deg.to_radians() as f32)];
         for (k, m) in marks.into_iter().enumerate() {
             bead(canvas, &mut self.text, m, self.round.beads[k], false, k == 2 && !r.has_fix, pen);
         }
+        self.cut(canvas);
         match measure {
             Some(m) => self.paint_cap(canvas, ctl, m),
             None => self.paint_scale_arc(canvas, r),
@@ -1197,6 +1224,36 @@ mod tests {
         }
     }
 
+    /// The circle's paint names boxes holding every pixel it drew, and a paint after another clears what that one drew: the same pixels as a panel painted once.
+    #[test]
+    fn the_circles_boxes_hold_what_it_drew() {
+        let c = SafeCircle { cx: 672., cy: 1555.28, r: 1436.72, top: true, bottom: true };
+        let (w, h) = (1344, 2992);
+        let r = Readouts { m_per_px: 2000., ..Default::default() };
+        let (ctl, areas) = (Controls::default(), AreasView::default());
+        let m = MeasureView { origin_px: (0., 0.), target_px: (672., 1500.), distance_m: 0., bearing_deg: 0., elev_origin: None, elev_target: None, profile: Vec::new(), info: vec!["Water".into()], ruler: false, target: (19.2, 90.23), route: false };
+        let fresh = |load: Option<LoadState>, past: bool, m: Option<&MeasureView>| {
+            let mut p = Panel::new();
+            p.set_safe(Some(c));
+            p.set_loading(load);
+            p.set_past_data(past);
+            p.paint(w, h, LayerMask::default(), ctl, &r, m, &[], &areas, None).to_vec()
+        };
+        let mut p = Panel::new();
+        p.set_safe(Some(c));
+        for (load, past, m) in [(Some(LoadState::Stalled(0.5, "Waiting on the network".into())), true, Some(&m)), (None, true, None), (Some(LoadState::Loading(0.25)), false, None), (None, false, Some(&m)), (None, false, None)] {
+            p.set_loading(load.clone());
+            p.set_past_data(past);
+            let px = p.paint(w, h, LayerMask::default(), ctl, &r, m, &[], &areas, None).to_vec();
+            let boxes = p.painted().expect("the circle names its boxes").to_vec();
+            for (i, &q) in px.iter().enumerate() {
+                let (x, y) = (i % w, i / w);
+                assert!(q == 0 || boxes.iter().any(|b| x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1), "({x}, {y}) drawn outside the boxes {boxes:?}");
+            }
+            assert!(px == fresh(load, past, m), "a paint over another the same as one alone");
+        }
+    }
+
     /// A released turn snaps by half the distance left a frame, floored, and lands on the next page.
     #[test]
     fn a_turn_snaps_by_halves_onto_the_next_page() {
@@ -1357,6 +1414,7 @@ fn pie(canvas: &mut Canvas, x: f32, y: f32, inner: f32, r: f32, f: f32, fill: u3
     let y0 = (y - r - 2.).floor().max(0.) as usize;
     let x1 = ((x + r + 2.).ceil().max(0.) as usize).min(w);
     let y1 = ((y + r + 2.).ceil().max(0.) as usize).min(h);
+    canvas.damage.add_bounds(x0, y0, x1, y1);
     for py in y0..y1 {
         for px in x0..x1 {
             let (dx, dy) = (px as f32 + 0.5 - x, py as f32 + 0.5 - y);
@@ -1397,3 +1455,4 @@ impl Panel {
         near(self.gear) || self.round.beads.iter().any(|&b| near(b)) || near(self.round.tool_drawn) || self.round.bloom_beads.iter().any(|&(bx, by, br, _)| near((bx, by, br))) || self.round.cap_top.is_some_and(|t| y >= t)
     }
 }
+

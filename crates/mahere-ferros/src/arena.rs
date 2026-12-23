@@ -339,7 +339,7 @@ pub fn view(slots: &mut Slots, pool: &mut Pool, plan: &ViewPlan, lay: &Layout, r
                 let key = keys[i];
                 match slots.slot_for(pool, key, plane, lay, arena) {
                     Some(s) => {
-                        word[i] = ((lay.slots_at + s * SLOT) / 4) as u32 | (22 - key.depth as u32) << kernel::SQUARE_SHIFT;
+                        word[i] = ((lay.slots_at + s * SLOT) >> 20) as u32 | (22 - key.depth as u32) << kernel::SQUARE_SHIFT;
                         if shown {
                             let short = t.depth - key.depth.min(t.depth);
                             drawn.own += (short == 0) as usize;

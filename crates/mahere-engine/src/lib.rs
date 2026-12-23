@@ -2641,6 +2641,24 @@ impl PixelBox {
     pub fn area(&self) -> usize {
         if self.is_empty() { 0 } else { (self.x1 - self.x0) * (self.y1 - self.y0) }
     }
+
+    /// The boxes with every two that overlap made one, so no pixel is cleared or summed twice: a few a paint, each against the rest until none overlap; the empty ones left out.
+    pub fn merged(mut boxes: Vec<PixelBox>) -> Vec<PixelBox> {
+        boxes.retain(|b| !b.is_empty());
+        let meet = |a: &PixelBox, b: &PixelBox| a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+        let mut i = 0;
+        while i < boxes.len() {
+            match (i + 1..boxes.len()).find(|&j| meet(&boxes[i], &boxes[j])) {
+                Some(j) => {
+                    let b = boxes.swap_remove(j);
+                    boxes[i] = boxes[i].union(b);
+                    i = 0;
+                }
+                None => i += 1,
+            }
+        }
+        boxes
+    }
 }
 
 /// The globe's loading ring (`MapCore::globe_ring`): an arc about `centre` of `radius` pixels from the top clockwise thru `sweep` radians, `half_w` either side of it, in `rgb` (gamma-2 bytes, as every mark).
