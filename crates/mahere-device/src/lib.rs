@@ -52,7 +52,8 @@ pub struct TwoFinger {
     /// The last updates' views and when, for the console at the lift (2026-11-29, "still jerky": whether the view jumps as a finger lifts).
     pub recent: Vec<(Instant, Camera)>,
     /// The fingers' places at the last update and when (the app's clock, seconds), and each finger's own speed on the glass: what the one that stays had when the other lifts (`DeviceApp::two_lift`).
-    pub last: ((f64, f64), (f64, f64), f64),
+    pub la: ((f64, f64), f64),
+    pub lb: ((f64, f64), f64),
     pub fa: coast::Speed,
     pub fb: coast::Speed,
 }
@@ -118,6 +119,8 @@ pub struct DeviceApp<G: MapGpu = NoGpu> {
     pub ghosts: Vec<coast::Ghost>,
     pub coast_at: f64,
     pub ghost_ref: (f64, f64),
+    /// How far the map has gone on with no finger down, the ghosts' mean travel summed: said on the console when they stop, to check a fling's reach.
+    pub coast_run: f64,
     /// The time of the touch report being handled (seconds on `clock`), set by a host whose reports carry their own (ferros: the driver's read time); None, the clock as the event is handled.
     pub touch_at: Option<f64>,
     /// The app's clock, seconds from any start: a host whose touch reports are timed by another clock gives that one.
@@ -712,6 +715,7 @@ impl<G: MapGpu> DeviceApp<G> {
     pub fn two_begin(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
         // A finger landing takes the map back from any that go on, as a touch stops a fling.
         self.ghosts.clear();
+        self.coast_run = 0.;
         // A second finger means a gesture, never a tap, however little the first one travelled; a stroke the first finger began is undone, the two fingers navigate, and the one left afterwards keeps navigating.
         if self.drawing {
             self.map.cancel_stroke();
@@ -729,7 +733,8 @@ impl<G: MapGpu> DeviceApp<G> {
             ga: self.map.cam.screen_to_geo(x0, y0, self.w, self.h),
             gb: self.map.cam.screen_to_geo(x1, y1, self.w, self.h),
             recent: Vec::new(),
-            last: ((x0, y0), (x1, y1), self.touch_time()),
+            la: ((x0, y0), self.touch_time()),
+            lb: ((x1, y1), self.touch_time()),
             fa: coast::Speed::new(),
             fb: coast::Speed::new(),
         });
@@ -750,13 +755,18 @@ impl<G: MapGpu> DeviceApp<G> {
         let now = self.touch_time();
         self.map.hold_two(geo_mid, ga, gb, (x0, y0), (x1, y1), self.w, self.h);
         if let Some(t) = &mut self.two {
-            // Each finger's own travel since the last update and the time between: the speed it has when it lifts.
-            let ((ax, ay), (bx, by), was) = t.last;
-            let dt = now - was;
-            t.fa.push(x0 - ax, y0 - ay, dt);
-            t.fb.push(x1 - bx, y1 - by, dt);
-            t.last = ((x0, y0), (x1, y1), now);
-            self.moved_at = now;
+            // Each finger's own travel since it last moved and the time since: the speed it has when it lifts.
+            // A finger's sample is taken when that finger moved (2026-12-22, komodo: the two fingers' records of one report come one after the other with one time, and taken together the second finger's travel always came with no time and was never kept, so it lifted with no speed).
+            let ((ax, ay), wa) = t.la;
+            if (x0, y0) != (ax, ay) {
+                t.fa.push(x0 - ax, y0 - ay, now - wa);
+                t.la = ((x0, y0), now);
+            }
+            let ((bx, by), wb) = t.lb;
+            if (x1, y1) != (bx, by) {
+                t.fb.push(x1 - bx, y1 - by, now - wb);
+                t.lb = ((x1, y1), now);
+            }
             if t.recent.len() == 4 {
                 t.recent.remove(0);
             }
@@ -786,13 +796,14 @@ impl<G: MapGpu> DeviceApp<G> {
     pub fn two_lift(&mut self, x: f64, y: f64) {
         let Some(t) = &self.two else { return };
         let now = self.touch_time();
-        let ((ax, ay), (bx, by), was) = t.last;
+        let (((ax, ay), wa), ((bx, by), wb)) = (t.la, t.lb);
         // The staying finger: the nearer of the two to where it is said to be. The other goes on.
         let a_stays = (x - ax).hypot(y - ay) <= (x - bx).hypot(y - by);
-        let (stays, gone, at) = if a_stays { (t.fa, t.fb, (bx, by)) } else { (t.fb, t.fa, (ax, ay)) };
-        // Fingers that had stopped before the lift go nowhere.
+        let (stays, stayed, gone, at, was) = if a_stays { (t.fa, wa, t.fb, (bx, by), wb) } else { (t.fb, wb, t.fa, (ax, ay), wa) };
+        // A finger that had stopped before the lift goes nowhere: each by when it last moved itself.
         let ghost = (now - was <= coast::STILL).then(|| {
             let (vx, vy) = gone.get();
+            eprintln!("lift: one of two goes on from {:.0} {:.0} at {:.0} {:.0} px a second", at.0, at.1, vx, vy);
             coast::Ghost { x: at.0, y: at.1, vx, vy }
         });
         self.two_end();
@@ -801,6 +812,7 @@ impl<G: MapGpu> DeviceApp<G> {
         self.last_cursor = (x, y);
         self.cursor_at = now;
         self.speed = stays;
+        self.moved_at = stayed;
         self.ghost_ref = (x, y);
         self.ghosts.extend(ghost);
         self.coast_at = (self.clock)();
@@ -855,6 +867,15 @@ impl<G: MapGpu> DeviceApp<G> {
             }
         }
         self.follow(&before, &after);
+        if !down {
+            let n = before.len() as f64;
+            let (mx, my) = before.iter().zip(&after).fold((0., 0.), |m, (b, a)| (m.0 + a.0 - b.0, m.1 + a.1 - b.1));
+            self.coast_run += (mx / n).hypot(my / n);
+            if !going {
+                eprintln!("rest: the map went on {:.0} px after the lift", self.coast_run);
+                self.coast_run = 0.;
+            }
+        }
         // None down: all stay until the last has stopped.
         self.ghosts = if down || going { kept } else { Vec::new() };
         !self.ghosts.is_empty()
@@ -937,6 +958,7 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
             FEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left } => {
                 // A finger down stops the map where it is: it takes the map back from any that go on, and its speed is taken from here.
                 self.ghosts.clear();
+                self.coast_run = 0.;
                 self.speed = coast::Speed::new();
                 self.cursor_at = self.touch_time();
                 // The panel first: the gear and its rows take the tap; the map gets the rest.
@@ -1398,6 +1420,7 @@ impl<G: MapGpu> DeviceApp<G> {
             ghosts: Vec::new(),
             coast_at: 0.,
             ghost_ref: (0., 0.),
+            coast_run: 0.,
             touch_at: None,
             clock: since_start,
             suppress_move: false,
