@@ -102,6 +102,10 @@ struct Held {
 /// `lost`: the cells a frame took a slot from whose plane lived only there; the host forgets them (`MapCore::forget_cells`), so the view asks for them again and they come from the vault whole.
 pub struct Slots {
     held: Vec<Option<Held>>,
+    /// The held slots by (cell, plane, slot), sorted: a slot found by a binary search, not a scan of every slot (957 of them in a GiB; the page table looked up each of a frame's 300 or so cells, and the planes written ahead each of the pool's, against all of them).
+    index: Vec<(CellKey, Plane, usize)>,
+    /// The µs spent writing planes into slots, so far.
+    pub write_us: u64,
     pub frame: u64,
     pub written: u64,
     pub starved: u64,
@@ -120,21 +124,44 @@ pub struct Slots {
     pub orphans: u64,
 }
 
+// The terrain's texels are copied into a slot as their bytes (`Slots::write`), which are its words low first only on a little-endian machine.
+const _: () = assert!(cfg!(target_endian = "little"), "the slots take a texel's u64 as two words, low first");
+
 /// The most planes written ahead a frame (`Slots::ahead`): a plane's write is a megabyte, 0.1 to 0.5 ms on the 8a's A715s.
 const AHEAD: usize = 1 << 3;
 
 impl Slots {
     pub fn new(n: usize) -> Slots {
-        Slots { held: vec![None; n], frame: 0, written: 0, starved: 0, capped: 0, cap: 0, kept: 1, lost: Vec::new(), desired: Vec::new(), released: 0, forgotten: 0, ahead: 0, freed: 0, orphans: 0 }
+        Slots { held: vec![None; n], index: Vec::new(), write_us: 0, frame: 0, written: 0, starved: 0, capped: 0, cap: 0, kept: 1, lost: Vec::new(), desired: Vec::new(), released: 0, forgotten: 0, ahead: 0, freed: 0, orphans: 0 }
     }
 
-    /// Whether the cells in `want` (each a key and its plane, no repeats) can all be in a slot this frame: those not in one yet against the slots free or neither this frame's nor a kept one's (`kept`).
+    /// The slot holding `key`'s `plane`, from the index.
+    fn find(&self, key: CellKey, plane: Plane) -> Option<usize> {
+        let j = self.index.partition_point(|e| (e.0, e.1) < (key, plane));
+        // WHY the get: the search's point is past the last entry when every entry sorts before this one; PROOF: `partition_point` answers 0 to the length inclusive, and indexing at the length panics.
+        self.index.get(j).filter(|e| (e.0, e.1) == (key, plane)).map(|e| e.2)
+    }
+
+    /// Slot `i` set to hold `v`, the index kept with it.
+    fn set(&mut self, i: usize, v: Option<Held>) {
+        if let Some(h) = self.held[i] {
+            let j = self.index.binary_search(&(h.key, h.plane, i)).expect("a held slot is in the index");
+            self.index.remove(j);
+        }
+        if let Some(h) = v {
+            let j = self.index.binary_search(&(h.key, h.plane, i)).expect_err("a plane is held in one slot");
+            self.index.insert(j, (h.key, h.plane, i));
+        }
+        self.held[i] = v;
+    }
+
+    /// Whether the cells in `want` (each a key and its plane, sorted, no repeats) can all be in a slot this frame: those not in one yet against the slots free or neither this frame's nor a kept one's (`kept`).
     fn fits(&self, want: &[(CellKey, Plane)]) -> bool {
         let frame = self.frame;
-        let new = want.iter().filter(|w| !self.held.iter().any(|s| matches!(s, Some(h) if (h.key, h.plane) == **w))).count();
+        let new = want.iter().filter(|w| self.find(w.0, w.1).is_none()).count();
         let free = self.held.iter().filter(|s| match s {
             None => true,
-            Some(h) => h.frame + self.kept < frame && !want.contains(&(h.key, h.plane)),
+            Some(h) => h.frame + self.kept < frame && want.binary_search(&(h.key, h.plane)).is_err(),
         });
         new <= free.count()
     }
@@ -142,12 +169,12 @@ impl Slots {
     /// A frame's start: the slots of its cells (`want`, sorted) marked as drawn now, so none of them is taken for another of its cells; the slots whose cell has left the pool, past the kept frames, freed (a cell loaded again is written again, so they hold nothing a frame can use).
     fn begin(&mut self, pool: &Pool, want: &[(CellKey, Plane)]) {
         let (frame, kept) = (self.frame, self.kept);
-        for s in self.held.iter_mut() {
-            let Some(h) = s else { continue };
+        for i in 0..self.held.len() {
+            let Some(h) = self.held[i] else { continue };
             if want.binary_search(&(h.key, h.plane)).is_ok() {
-                h.frame = frame;
+                self.held[i].as_mut().unwrap().frame = frame;
             } else if h.frame + kept < frame && !pool.map.contains_key(&h.key) {
-                *s = None;
+                self.set(i, None);
                 self.freed += 1;
             }
         }
@@ -156,7 +183,7 @@ impl Slots {
     /// The slot holding `key`'s `plane`, written now if it is not there or the cell was loaded again since (taking a free slot, else the one whose loss costs least: `victim`); None when every slot is this frame's or a kept one's.
     pub fn slot_for(&mut self, pool: &mut Pool, key: CellKey, plane: Plane, lay: &Layout, arena: &mut [u32]) -> Option<usize> {
         let frame = self.frame;
-        if let Some(i) = self.held.iter().position(|s| matches!(s, Some(h) if h.key == key && h.plane == plane)) {
+        if let Some(i) = self.find(key, plane) {
             self.held[i].as_mut().unwrap().frame = frame;
             if pool.map[&key].holds(plane.vec()) {
                 self.write(pool, i, key, plane, lay, arena);
@@ -165,7 +192,7 @@ impl Slots {
         }
         let i = self.victim(true)?;
         self.take(i, pool);
-        self.held[i] = Some(Held { key, plane, frame });
+        self.set(i, Some(Held { key, plane, frame }));
         self.write(pool, i, key, plane, lay, arena);
         Some(i)
     }
@@ -189,7 +216,7 @@ impl Slots {
                 self.forgotten += 1;
             }
         }
-        self.held[i] = None;
+        self.set(i, None);
     }
 
     /// Planes of cells the view wants still on the CPU that no frame has drawn yet (a parent its children cover, a cell arriving that the next plan names), written ahead, at most `AHEAD` a frame, into a free slot or one of a cell no view wants, and their copies released: the pool's CPU memory is then the cells on their way in and little more.
@@ -201,7 +228,7 @@ impl Slots {
                     break 'pool;
                 }
                 // A forgotten cell's other plane is not worth a slot: the cell goes from the pool after this frame.
-                if e.holds(plane.vec()) && self.desired.binary_search(k).is_ok() && !self.held.iter().any(|s| matches!(s, Some(h) if h.key == *k && h.plane == plane)) && !self.lost.contains(k) {
+                if e.holds(plane.vec()) && self.desired.binary_search(k).is_ok() && self.find(*k, plane).is_none() && !self.lost.contains(k) {
                     todo.push((*k, plane));
                 }
             }
@@ -209,7 +236,7 @@ impl Slots {
         for (key, plane) in todo {
             let Some(i) = self.victim(false) else { break };
             self.take(i, pool);
-            self.held[i] = Some(Held { key, plane, frame: 0 });
+            self.set(i, Some(Held { key, plane, frame: 0 }));
             self.write(pool, i, key, plane, lay, arena);
             self.ahead += 1;
         }
@@ -217,6 +244,7 @@ impl Slots {
 
     /// A cell's plane into slot `i`, and its CPU copy released (the slot is its home from now on): the terrain's packed texels as they are (elevation, then the normal's east, north and up, 16 bits each), or the vector planes packed two words a texel (line class, coverage, magnitude, the water's coverage; land class and coverage).
     fn write(&mut self, pool: &mut Pool, i: usize, key: CellKey, plane: Plane, lay: &Layout, arena: &mut [u32]) {
+        let t0 = std::time::Instant::now();
         self.written += 1;
         let at = (lay.slots_at + i * SLOT) / 4;
         let out = &mut arena[at..at + 2 * TRI];
@@ -230,21 +258,33 @@ impl Slots {
         match plane {
             Plane::Dem => match &e.dem {
                 Some(d) => {
-                    for (k, t) in d.texel.iter().enumerate() {
-                        out[2 * k] = *t as u32;
-                        out[2 * k + 1] = (*t >> 32) as u32;
-                    }
+                    // Each texel's two words, low first, are its u64's bytes on a little-endian machine (asserted at the slots' constants): one copy.
+                    // SAFETY: a u64 slice is u32-aligned and its bytes are twice as many u32s; they are read only, while `d` is borrowed.
+                    let words = unsafe { core::slice::from_raw_parts(d.texel.as_ptr() as *const u32, 2 * d.texel.len()) };
+                    out[..words.len()].copy_from_slice(words);
                     holes = d.texel.iter().any(|t| *t as u16 == ELEV_NODATA);
                 }
                 // No packed texels: no data everywhere.
                 None => out.iter_mut().step_by(2).for_each(|w| *w = 0xFFFF),
             },
             Plane::Vec => {
-                let z = |p: Option<&Vec<u8>>, k: usize| p.and_then(|v| v.get(k)).copied().unwrap_or(0) as u32;
-                let (line, land, water) = (e.line.as_ref(), e.land.as_ref(), e.water.as_ref());
-                for k in 0..TRI {
-                    out[2 * k] = z(line.map(|c| &c.class), k) | z(line.map(|c| &c.cov), k) << 8 | z(line.map(|c| &c.mag), k) << 16 | z(water.map(|c| &c.cov), k) << 24;
-                    out[2 * k + 1] = z(land.map(|c| &c.class), k) | z(land.map(|c| &c.cov), k) << 8;
+                // Each component the cell carries a whole plane of, or none (zeros): the usual case, a texel's two words from six bytes with no test a byte.
+                let comps = [e.line.as_ref().map(|c| &c.class), e.line.as_ref().map(|c| &c.cov), e.line.as_ref().map(|c| &c.mag), e.water.as_ref().map(|c| &c.cov), e.land.as_ref().map(|c| &c.class), e.land.as_ref().map(|c| &c.cov)];
+                if comps.iter().all(|c| c.is_none_or(|v| v.len() >= TRI)) {
+                    // A component the cell does not carry read as zeros (a plane of them only then).
+                    let zeros = if comps.iter().any(|c| c.is_none()) { vec![0u8; TRI] } else { Vec::new() };
+                    let [a, b, c, d, f, g] = comps.map(|c| c.map_or(&zeros[..], |v| &v[..TRI]));
+                    for (k, o) in out.chunks_exact_mut(2).enumerate() {
+                        o[0] = a[k] as u32 | (b[k] as u32) << 8 | (c[k] as u32) << 16 | (d[k] as u32) << 24;
+                        o[1] = f[k] as u32 | (g[k] as u32) << 8;
+                    }
+                } else {
+                    let z = |p: Option<&Vec<u8>>, k: usize| p.and_then(|v| v.get(k)).copied().unwrap_or(0) as u32;
+                    let (line, land, water) = (e.line.as_ref(), e.land.as_ref(), e.water.as_ref());
+                    for k in 0..TRI {
+                        out[2 * k] = z(line.map(|c| &c.class), k) | z(line.map(|c| &c.cov), k) << 8 | z(line.map(|c| &c.mag), k) << 16 | z(water.map(|c| &c.cov), k) << 24;
+                        out[2 * k + 1] = z(land.map(|c| &c.class), k) | z(land.map(|c| &c.cov), k) << 8;
+                    }
                 }
             }
         }
@@ -258,11 +298,12 @@ impl Slots {
             Plane::Dem => e.release_dem(),
             Plane::Vec => e.release_vec(),
         }
+        self.write_us += t0.elapsed().as_micros() as u64;
     }
 
     /// The slot holding `key`'s `plane`, and the last frame that drew it.
     pub fn slot_of(&self, key: CellKey, plane: Plane) -> Option<(usize, u64)> {
-        self.held.iter().position(|s| matches!(s, Some(h) if h.key == key && h.plane == plane)).map(|i| (i, self.held[i].unwrap().frame))
+        self.find(key, plane).map(|i| (i, self.held[i].unwrap().frame))
     }
 
     /// A terrain plane's texels without data (slot words from `at`) taken from the finest coarser cell holding its terrain in a slot that has data there, as the CPU raster's `dem_texel` climbs: a cell can carry elevation only inside a newer bake's footprint while an older, coarser bake covers the rest (on the 8a, 2026-11-13, around Seattle a quarter to a half of the depth-9 cells' texels have data and some depth-10 cells have none, and drawn from them alone the map showed dark diamonds where the CPU raster draws the coarser terrain).
@@ -404,11 +445,14 @@ fn fit(slots: &mut Slots, pool: &Pool, plan: &ViewPlan) -> [Vec<CellKey>; 2] {
         let mut w: Vec<(CellKey, Plane)> = Vec::new();
         for (r, plane) in [Plane::Dem, Plane::Vec].into_iter().enumerate() {
             for (k, s) in keys[r].iter().zip(&plan.roles[r].refs) {
-                if s.on_screen && !w.contains(&(*k, plane)) {
+                if s.on_screen {
                     w.push((*k, plane));
                 }
             }
         }
+        // Sorted, for `Slots::fits`; the repeats gone (a cell standing in for several squares).
+        w.sort_unstable();
+        w.dedup();
         w
     };
     if slots.fits(&shown(&keys)) {

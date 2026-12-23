@@ -1427,6 +1427,7 @@ mod timing {
     fn paint_time_at_the_pros_size() {
         let mut p = Panel::new();
         p.set_safe(Some(SafeCircle { cx: 672., cy: 1555.28, r: 1436.72, top: true, bottom: true }));
+        p.set_loading(Some(LoadState::Loading(0.5)));
         let r = Readouts { m_per_px: 2000., ..Default::default() };
         let ctl = Controls::default();
         let areas = AreasView::default();
@@ -1538,11 +1539,14 @@ impl Panel {
 
 /// A disc of radius `r` about `(x, y)` under what is painted, `fill` from straight up clockwise over `f` of the turn and `rest` the remainder, the two meeting on straight radial edges; pixels inside `inner` (where something opaque lies in front) passed over.
 /// Each pixel's colour is the two's mix by how much of it lies on either side of the nearer edge, the logistic of [`cover`] across it, as the disc's rim is; the mix is of areas within the one pixel, a single layer, not one layer over another.
+/// The angle (an arctangent, a sine and a logistic) is taken only within `NEAR` pixels of a radial edge, and the rim's logistic only within it of the rim: past that the logistic is 1 or 0 to the last bit of an f32 (past 4.2 pixels), so a pixel there is wholly `fill` or `rest` by which side of the edges it lies, told by two cross products.
 #[allow(clippy::too_many_arguments)]
 fn pie(canvas: &mut Canvas, x: f32, y: f32, inner: f32, r: f32, f: f32, fill: u32, rest: u32) {
     use std::f32::consts::{FRAC_PI_2, TAU};
+    const NEAR: f32 = 6.;
     let (w, h) = (canvas.width, canvas.height);
     let sweep = f * TAU;
+    let (sn, cs) = sweep.sin_cos();
     // WHY: the orb sits near the frame's top on ferros, and its disc may reach past an edge; PROOF: an unclipped box indexes outside the buffer, and a negative bound's cast would wrap.
     let x0 = (x - r - 2.).floor().max(0.) as usize;
     let y0 = (y - r - 2.).floor().max(0.) as usize;
@@ -1552,29 +1556,49 @@ fn pie(canvas: &mut Canvas, x: f32, y: f32, inner: f32, r: f32, f: f32, fill: u3
     // The ring's band two pixels either side, squared: the root and the angle only there (the orb inside it was a root a pixel).
     let (out, hole) = ((r + 2.) * (r + 2.), if inner > 2. { (inner - 2.) * (inner - 2.) } else { -1. });
     for py in y0..y1 {
-        for px in x0..x1 {
-            let (dx, dy) = (px as f32 + 0.5 - x, py as f32 + 0.5 - y);
+        let dy = py as f32 + 0.5 - y;
+        let dy2 = dy * dy;
+        // The row scanned within the ring's reach, its hole passed over (each a pixel inside what the squared test says).
+        let reach = |r2: f32| if r2 > dy2 { (r2 - dy2).sqrt() } else { -1. };
+        let far = reach(out) + 1.;
+        if far <= 0. {
+            continue;
+        }
+        let gap = reach(hole) - 1.;
+        // WHY the bounds: the reach comes from the ring's own radius and may pass the box at the frame's edge; PROOF: the row's slice ends at the frame, and a span past the box would index past it or draw outside the damage named.
+        let at = |d: f32| (x - 0.5 + d).ceil().max(x0 as f32).min(x1 as f32) as usize;
+        let till = |d: f32| ((x - 0.5 + d).floor() + 1.).max(x0 as f32).min(x1 as f32) as usize;
+        let (xs, xe) = (at(-far), till(far));
+        let (gs, ge) = if gap > 0. { (at(-gap), till(gap)) } else { (xe, xe) };
+        let row = &mut canvas.pixels[py * w..(py + 1) * w];
+        for px in (xs..gs.max(xs)).chain(ge.max(gs).max(xs)..xe) {
+            let dx = px as f32 + 0.5 - x;
             let q = dx * dx + dy * dy;
             if q < hole || q > out {
                 continue;
             }
             let rho = q.sqrt();
-            // The share of the pixel on `fill`'s side: the distance to the nearer radial edge (out to a quarter turn from it, past which it is the farthest a pixel of this disc can be), signed by the side.
-            let a = dx.atan2(-dy).rem_euclid(TAU);
+            // The distance to each radial edge (the pixel's offset across its line where the pixel lies on the edge's side of the centre, else its radius, as the quarter turn's cap below has it): straight up, and `sweep` clockwise from it.
+            let d0 = if dy < 0. { dx.abs() } else { rho };
+            let t = cs * dx + sn * dy;
+            let d1 = if sn * dx - cs * dy > 0. { t.abs() } else { rho };
             let lit = if f >= 1. {
                 1.
             } else if f <= 0. {
                 0.
-            } else if a < sweep {
-                cover(-rho * a.min(sweep - a).min(FRAC_PI_2).sin())
+            } else if d0.min(d1) > NEAR {
+                // Clockwise of up and short of `sweep`: within a half turn both, past one not between `sweep` and up.
+                let inside = if sweep <= std::f32::consts::PI { dx > 0. && t < 0. } else { !(t >= 0. && dx < 0.) };
+                inside as u8 as f32
             } else {
-                cover(rho * (a - sweep).min(TAU - a).min(FRAC_PI_2).sin())
+                // The share of the pixel on `fill`'s side: the distance to the nearer radial edge (out to a quarter turn from it, past which it is the farthest a pixel of this disc can be), signed by the side.
+                let a = dx.atan2(-dy).rem_euclid(TAU);
+                if a < sweep { cover(-rho * a.min(sweep - a).min(FRAC_PI_2).sin()) } else { cover(rho * (a - sweep).min(TAU - a).min(FRAC_PI_2).sin()) }
             };
-            let k = cover(rho - r);
-            let i = py * w + px;
+            let k = if rho < r - NEAR { 1. } else { cover(rho - r) };
             // No channel carries: the two parts' coverages sum to the pixel's, at most 255 in each byte.
             let c = part(fill, lit * k) + part(rest, (1. - lit) * k);
-            canvas.pixels[i] = canvas.pixels[i].under(c, BlendMode::Normal);
+            row[px] = row[px].under(c, BlendMode::Normal);
         }
     }
 }
