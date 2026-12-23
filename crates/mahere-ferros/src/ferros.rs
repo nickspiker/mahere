@@ -159,11 +159,13 @@ impl FluorApp for App {
         if self.ticks_said.elapsed().as_secs() >= 10 {
             let (held, most) = crate::heap::take();
             let pool: usize = self.inner.map.pool().map.values().map(|e| e.bytes()).sum();
-            let heap = format!("the heap {} MiB held, {} at most since the last line; the pool's cells {} MiB", held >> 20, most >> 20, pool >> 20);
+            // The loading ring's cells as it reads them (owner 2026-12-22: "The loading circle stays black on ferros"): wanted, in, known empty, failing, on their way, and the state the panel was given.
+            let l = self.inner.map.loading();
+            let heap = format!("the heap {} MiB held, {} at most since the last line; the pool's cells {} MiB; the loading ring: {} cells wanted, {} in, {} empty, {} failing, {} on their way, {:?}", held >> 20, most >> 20, pool >> 20, l.wanted, l.done, l.empty, l.failing, l.pending, self.inner.panel.loading());
             if self.ticks[0] > 0 {
                 let (m, d) = (self.inner.map.tick_why, self.inner.tick_why);
                 println!("mahere: {} of {} ticks asked for a frame in {} s (cells arrived {}, the map dirty {}, a route {}, the wants said again {}; a search {}, the panel {}, the lettering {}); {heap}", self.ticks[0], self.ticks[1], self.ticks_said.elapsed().as_secs(), m[0], m[1], m[2], m[3], d[0], d[1], d[2]);
-            } else if most >> 20 != self.heap_said {
+            } else if most >> 20 != self.heap_said || l.pending + l.failing > 0 {
                 println!("mahere: {heap}");
             }
             self.heap_said = most >> 20;

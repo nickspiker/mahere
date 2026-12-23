@@ -1275,6 +1275,11 @@ pub enum LoadState {
 const STALLED: u32 = ink(0xE0_A0_40, 255);
 
 impl Panel {
+    /// The loading ring's state as last given ([`Panel::set_loading`]), for a host's report.
+    pub fn loading(&self) -> Option<&LoadState> {
+        self.load.as_ref()
+    }
+
     /// The cells' state for the loading ring, or None when the view is in (no ring, the orb alone); repaints only when it changes.
     pub fn set_loading(&mut self, state: Option<LoadState>) {
         if self.load != state {
