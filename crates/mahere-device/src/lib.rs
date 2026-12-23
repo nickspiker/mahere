@@ -957,6 +957,8 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
         match event {
             FEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left } => {
                 // A finger down stops the map where it is: it takes the map back from any that go on, and its speed is taken from here.
+                // One that caught a map going on is no tap, however little it travels (2026-12-23, komodo: a touch that stopped a fling measured to the ground under it, far from where the fling began, and the map answered nothing for 27 seconds).
+                let caught = !self.ghosts.is_empty();
                 self.ghosts.clear();
                 self.coast_run = 0.;
                 self.speed = coast::Speed::new();
@@ -1002,7 +1004,7 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
                 if self.two.is_none() {
                     self.dragging = true;
                     self.travel = 0.0;
-                    self.had_two = false;
+                    self.had_two = caught;
                     self.press_at = (ctx.cursor_x as f64, ctx.cursor_y as f64);
                     self.last_cursor = self.press_at;
                     // The S Pen always writes on the map: the tool picked, or the pen with none (Nick 2026-10-13).
@@ -1067,7 +1069,9 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
                     // The lettering drawn: the GPU host's where it letters the map, else this app's own (ferros, whose GPU map draws this app's labeller's lettering too).
                     let labeller = self.gpu.as_ref().map_or(&self.labeller, |g| g.labeller());
                     let label = labeller.hit(&self.map.cam, self.w, self.h, ctx.cursor_x as f32, ctx.cursor_y as f32).cloned();
+                    let began = Instant::now();
                     self.map.tap_label(ctx.cursor_x as f64, ctx.cursor_y as f64, self.w, self.h, label.as_ref());
+                    eprintln!("tap: read in {} ms", began.elapsed().as_millis());
                 } else if self.dragging && self.two.is_none() {
                     // The map moved by the finger and let go: the finger goes on from here at the speed it had (coast.rs `Ghost`), the map following it; one that had stopped is a still point for any other going on.
                     let now = self.touch_time();
