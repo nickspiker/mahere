@@ -183,7 +183,7 @@ fn band(canvas: &mut Canvas, x: f32, y: f32, a: f32, b: f32, colour: u32) {
         let dy = py as f32 + 0.5 - y;
         for px in x0..x1 {
             let dx = px as f32 + 0.5 - x;
-            let q = dx.mul_add(dx, dy * dy);
+            let q = dx * dx + dy * dy;
             if q >= out || (hole && q <= in_skip) {
                 continue;
             }
@@ -198,6 +198,33 @@ fn band(canvas: &mut Canvas, x: f32, y: f32, a: f32, b: f32, colour: u32) {
                 }
                 if d < -2. { 1. } else { cover(d) }
             };
+            let i = py * w + px;
+            canvas.pixels[i] = canvas.pixels[i].under(part(colour, k), BlendMode::Normal);
+        }
+    }
+}
+
+/// An ellipse about `c` of radii `rad` under what is painted, over the box `bx`: its distance the normalised radius's past 1, times `u` (as the scale's ground was drawn through [`shape`]), compared squared so the root is taken only within two pixels of its edge (the ground's box is a seventh of a million pixels at the Pro's size, 2026-12-22).
+fn ellipse(canvas: &mut Canvas, bx: [f32; 4], c: (f32, f32), rad: (f32, f32), u: f32, colour: u32) {
+    let (w, h) = (canvas.width, canvas.height);
+    // WHY: as [`shape`]'s: the ground reaches past the frame's edge at a large interface; PROOF: an unclipped box indexes outside the buffer; the cast of a negative bound would wrap.
+    let x0 = bx[0].floor().max(0.) as usize;
+    let y0 = bx[1].floor().max(0.) as usize;
+    let x1 = (bx[2].ceil().max(0.) as usize).min(w);
+    let y1 = (bx[3].ceil().max(0.) as usize).min(h);
+    canvas.damage.add_bounds(x0, y0, x1, y1);
+    // Two pixels either side of the edge, as normalised radii squared: past the outer nothing, inside the inner the whole colour.
+    let (outer, inner) = ((1. + 2. / u) * (1. + 2. / u), if u > 2. { (1. - 2. / u) * (1. - 2. / u) } else { -1. });
+    let (kx, ky) = (1. / rad.0, 1. / rad.1);
+    for py in y0..y1 {
+        let dy = (py as f32 + 0.5 - c.1) * ky;
+        for px in x0..x1 {
+            let dx = (px as f32 + 0.5 - c.0) * kx;
+            let q = dx * dx + dy * dy;
+            if q > outer {
+                continue;
+            }
+            let k = if q < inner { 1. } else { cover((q.sqrt() - 1.) * u) };
             let i = py * w + px;
             canvas.pixels[i] = canvas.pixels[i].under(part(colour, k), BlendMode::Normal);
         }
@@ -827,10 +854,7 @@ impl Panel {
             self.text.draw_text_center(canvas, &format!("contours {}", interval_text(cm)), c.cx, low - u * 1.5, &TextStyle::new(font * 0.65, hue::readout()), None, None);
         }
         // A soft ground under the words and the arc, so they read over any map.
-        shape(canvas, [c.cx as f32 - len * 0.6 - u, low - u * 2.1, c.cx + len * 0.6 + u, low + u], part(hue::panel_bg(), 0.55), |px, py| {
-            let (dx, dy) = ((px - c.cx) / (len * 0.55 + u * 0.5), (py - (low - u * 0.75)) / (u * 1.15));
-            (dx.hypot(dy) - 1.) * u
-        });
+        ellipse(canvas, [c.cx as f32 - len * 0.6 - u, low - u * 2.1, c.cx + len * 0.6 + u, low + u], (c.cx, low - u * 0.75), (len * 0.55 + u * 0.5, u * 1.15), u, part(hue::panel_bg(), 0.55));
     }
 
     /// The split: the map's beads over the top half as when it is shut; under the line, the open page's names on a ring along the circle's foot (the open one at the bottom, the neighbours turning in along it as a swipe turns the page, faded as cos² of their distance), the page's body above them (the neighbour's beside it while turning), and the half's own ground, opaque: the map is the top half's, not under the settings.
@@ -1455,13 +1479,16 @@ fn pie(canvas: &mut Canvas, x: f32, y: f32, inner: f32, r: f32, f: f32, fill: u3
     let x1 = ((x + r + 2.).ceil().max(0.) as usize).min(w);
     let y1 = ((y + r + 2.).ceil().max(0.) as usize).min(h);
     canvas.damage.add_bounds(x0, y0, x1, y1);
+    // The ring's band two pixels either side, squared: the root and the angle only there (the orb inside it was a root a pixel).
+    let (out, hole) = ((r + 2.) * (r + 2.), if inner > 2. { (inner - 2.) * (inner - 2.) } else { -1. });
     for py in y0..y1 {
         for px in x0..x1 {
             let (dx, dy) = (px as f32 + 0.5 - x, py as f32 + 0.5 - y);
-            let rho = dx.hypot(dy);
-            if rho < inner - 2. || rho - r > 2. {
+            let q = dx * dx + dy * dy;
+            if q < hole || q > out {
                 continue;
             }
+            let rho = q.sqrt();
             // The share of the pixel on `fill`'s side: the distance to the nearer radial edge (out to a quarter turn from it, past which it is the farthest a pixel of this disc can be), signed by the side.
             let a = dx.atan2(-dy).rem_euclid(TAU);
             let lit = if f >= 1. {
