@@ -614,20 +614,35 @@ pub fn consts(luts: &FrameLuts, plan: &ViewPlan, lay: &Layout, region: usize, ov
     }
 }
 
-/// The overlay's words over box `b` of a `w`-wide screen, the rest of `out` (a screen's words) untouched: the panel's pixels (fluor's; None when it has none) in front of the marks (0xRRGGBB over black, a mark's brightest channel its opacity), premultiplied RGBA bytes, the box's rows in bands on every core.
+/// The overlay's words over box `b` of a `w`-wide screen, the rest of `out` (a screen's words) untouched: the panel's pixels (fluor's; None when it has none) in front of the marks (0xRRGGBB over black, a mark's brightest channel its opacity), premultiplied RGBA bytes.
+/// On the calling thread, not rayon's: on ferros a parallel section's wake and the A715s' 1 GHz cost more than the sum (ferros KERNEL.md Order item 8; 0.7.50 on komodo, 2026-12-22: 4 to 5 ms a box of about 150 k pixels, 25 to 30 ns a pixel, against 2.7 ns on one desktop core).
+/// Most of a box shows nothing: a run of `RUN` pixels with no mark and no panel opacity is written empty whole, its test the words or'd together (vectorised).
 pub fn overlay_sum(marks: &[u32], panel: Option<&[u32]>, w: usize, b: PixelBox, out: &mut [u32]) {
-    use rayon::prelude::*;
+    const RUN: usize = 1 << 4;
     if b.is_empty() {
         return;
     }
-    out[b.y0 * w..b.y1 * w].par_chunks_mut(w << 4).enumerate().for_each(|(band, rows)| {
-        for (k, row) in rows.chunks_mut(w).enumerate() {
-            let at = (b.y0 + (band << 4) + k) * w;
-            for x in b.x0..b.x1 {
-                let i = at + x;
-                let (m, p) = (marks[i], panel.map_or(0, |p| p[i]));
+    for y in b.y0..b.y1 {
+        let (x0, x1) = (y * w + b.x0, y * w + b.x1);
+        let (m_row, o_row) = (&marks[x0..x1], &mut out[x0..x1]);
+        let p_row = panel.map(|p| &p[x0..x1]);
+        for (c, (m_run, o_run)) in m_row.chunks(RUN).zip(o_row.chunks_mut(RUN)).enumerate() {
+            let p_run = p_row.map(|p| &p[c * RUN..c * RUN + m_run.len()]);
+            let shows = m_run.iter().fold(0, |a, m| a | m) | p_run.map_or(0, |p| p.iter().fold(0, |a, p| a | p) >> 24);
+            if shows == 0 {
+                o_run.fill(0);
+                continue;
+            }
+            for (k, o) in o_run.iter_mut().enumerate() {
+                let (m, p) = (m_run[k], p_run.map_or(0, |p| p[k]));
                 if m == 0 && p >> 24 == 0 {
-                    row[x] = 0;
+                    *o = 0;
+                    continue;
+                }
+                // No mark, or the panel opaque over it: the panel's pixel alone (the sum below with nothing under it).
+                if m == 0 || p >> 24 == 255 {
+                    let (r, g, bl, a) = mahere_panel::Panel::premul_pub(p);
+                    *o = r as u32 | (g as u32) << 8 | (bl as u32) << 16 | (a as u32) << 24;
                     continue;
                 }
                 // The marks are drawn in gamma-2 bytes (255 white); the overlay is read as `g2t` codes, where 255 is the most the display puts out (owner 2026-11-27: "ffffff is infinity"), so they go thru fluor's table into `g2t` first.
@@ -638,10 +653,10 @@ pub fn overlay_sum(marks: &[u32], panel: Option<&[u32]>, w: usize, b: PixelBox, 
                 let (r, g, bl, a) = if p >> 24 == 0 { (0, 0, 0, 0) } else { mahere_panel::Panel::premul_pub(p) };
                 let keep = 255 - a as u32;
                 let ch = |c: u8, under: u32| c as u32 + under * keep / 255;
-                row[x] = ch(r, mr) | ch(g, mg) << 8 | ch(bl, mb) << 16 | ch(a, ma) << 24;
+                *o = ch(r, mr) | ch(g, mg) << 8 | ch(bl, mb) << 16 | ch(a, ma) << 24;
             }
         }
-    });
+    }
 }
 
 /// The box of the panel's pixels that show anything (opacity above zero), rows in bands on every core: what a repainted panel can have changed, with the box it had before.
