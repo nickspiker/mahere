@@ -55,6 +55,8 @@ pub struct DeviceApp<G: MapGpu = NoGpu> {
     load_ended: Option<Instant>,
     /// The panel asked to be painted again since a host that paints it itself last looked (`tick` takes its dirty flag): a GPU host's overlay repaints it on this as well as on its own key (ferros, 2026-11-12: a font pack arriving marked the panel dirty every tick until a paint loaded it, the GPU host never painted it for that, and the still map drew at the panel's rate).
     pub panel_changed: bool,
+    /// The last [`DeviceApp::paint_panel`]'s µs in the panel's own paint, of all it took (the readouts and the measure first).
+    pub panel_paint_us: u64,
     /// How many times the panel has changed: a host that keeps a frame waiting knows by this whether the frame is still the panel's (a flag set and taken back would tell it twice, and the same frame be planned again; 2026-11-29: each press on a still map ran the nine-sample map twice on ferros).
     pub panel_gen: u64,
     /// Whether the map is lettered (place names laid out by the labeller and drawn over it): a host that draws the map itself without the lettering turns it off, and with it the labeller's layouts, its glyph atlases and the font packs only place names ask for (ferros's GPU map, 2026-11-12: lettered every time the view rested, never drawn, with the Chinese, Korean and Japanese packs, 37 MiB, loaded for it). On by default.
@@ -647,14 +649,17 @@ impl<G: MapGpu> DeviceApp<G> {
         if heading > 180.0 {
             heading -= 360.0;
         }
-        let cache = self.cache_stats();
+        // The cache's figures show only on an open page: a closed panel, painted as the map moves, does not sum the cell index for them (thousands of entries, under the lock the loader writes it by).
+        let cache = if self.panel.is_open() { self.cache_stats() } else { (0, 0) };
         let readouts = Readouts { lat: c.lat(), lon: c.lon(), gps_height: self.map.gps_sea_level(), elev: self.map.elevation_at(c.lat(), c.lon()), heading_deg: heading, m_per_px: 111_320.0 / c.ppd, frame_ms: self.map.last_frame_ms, resident: self.map.pool().map.len(), phone_heading: self.map.have_rotation.then(|| self.map.true_heading()), cache_used: cache.0, cache_max: cache.1, has_fix: self.map.gps.is_some(), contour_major_m: self.map.contour_major() };
         let measure = self.map.measure_view(w, h, Panel::strip_samples(w));
         self.sync_tracks();
         let (mask, ctl, areas) = (self.map.layers(), self.controls(), self.areas.view(self.map.user.has_selection()));
         let map = &self.map;
         let orb = |n: usize| map.orb(n);
+        let t = Instant::now();
         self.panel.paint(w, h, mask, ctl, &readouts, measure.as_ref(), &map.themes, &areas, Some(&orb));
+        self.panel_paint_us = t.elapsed().as_micros() as u64;
     }
 
     /// Whether the camera has rested a quarter second, when labels are laid out; a camera that moved since the last look starts the quarter second again.
@@ -1275,6 +1280,7 @@ impl<G: MapGpu> DeviceApp<G> {
             load_got: (0, Instant::now()),
             load_ended: None,
             panel_changed: false,
+            panel_paint_us: 0,
             panel_gen: 0,
             lettering: true,
             updater: {
