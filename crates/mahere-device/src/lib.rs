@@ -109,16 +109,15 @@ pub struct DeviceApp<G: MapGpu = NoGpu> {
     pub pen_out: Option<bool>,
     pub last_cursor: (f64, f64),
     pub two: Option<TwoFinger>,
-    /// The map's travel on the glass under the fingers, and a pinch's zoom (natural logarithm) and turn (radians), each by the touch reports' own times: the speeds the map goes on at when fingers lift (coast.rs).
+    /// The one finger's own travel on the glass by the touch reports' own times: the speed it goes on at when it lifts (coast.rs).
     pub speed: coast::Speed,
-    pub twist: coast::Speed,
     /// When the fingers last moved the map, and when `last_cursor` was taken (the app's clock, seconds).
     pub moved_at: f64,
     pub cursor_at: f64,
-    /// The map going on after the last finger lifted, and what it still has over the one finger left of several; stepped each tick from `coast_at`.
-    pub fling: Option<coast::Fling>,
-    pub slip: Option<coast::Slip>,
+    /// The fingers that lifted from the map and go on (coast.rs `Ghost`; two at most, the solve's), stepped each tick from `coast_at`; and where the finger still down was at the last step, its travel since being the speed they come toward.
+    pub ghosts: Vec<coast::Ghost>,
     pub coast_at: f64,
+    pub ghost_ref: (f64, f64),
     /// The time of the touch report being handled (seconds on `clock`), set by a host whose reports carry their own (ferros: the driver's read time); None, the clock as the event is handled.
     pub touch_at: Option<f64>,
     /// The app's clock, seconds from any start: a host whose touch reports are timed by another clock gives that one.
@@ -711,10 +710,8 @@ impl<G: MapGpu> DeviceApp<G> {
     }
 
     pub fn two_begin(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
-        // The fingers have the map: nothing coasts under them. The zoom and turn are taken from here; the travel's speed goes on from the one finger's.
-        self.fling = None;
-        self.slip = None;
-        self.twist = coast::Speed::new();
+        // A finger landing takes the map back from any that go on, as a touch stops a fling.
+        self.ghosts.clear();
         // A second finger means a gesture, never a tap, however little the first one travelled; a stroke the first finger began is undone, the two fingers navigate, and the one left afterwards keeps navigating.
         if self.drawing {
             self.map.cancel_stroke();
@@ -753,14 +750,9 @@ impl<G: MapGpu> DeviceApp<G> {
         let now = self.touch_time();
         self.map.hold_two(geo_mid, ga, gb, (x0, y0), (x1, y1), self.w, self.h);
         if let Some(t) = &mut self.two {
-            // This update against the last: the point between the fingers is the map's travel, their distance and angle its zoom and turn, and each finger's own travel its speed.
+            // Each finger's own travel since the last update and the time between: the speed it has when it lifts.
             let ((ax, ay), (bx, by), was) = t.last;
             let dt = now - was;
-            self.speed.push((x0 + x1 - ax - bx) * 0.5, (y0 + y1 - ay - by) * 0.5, dt);
-            let d_was = (bx - ax).hypot(by - ay).max(1.0);
-            // The angle's change the short way round (the fingers' line crossing the atan2's cut is no turn of a whole circle).
-            let turned = (alpha - (by - ay).atan2(bx - ax) + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
-            self.twist.push((d / d_was).ln(), turned, dt);
             t.fa.push(x0 - ax, y0 - ay, dt);
             t.fb.push(x1 - bx, y1 - by, dt);
             t.last = ((x0, y0), (x1, y1), now);
@@ -790,57 +782,82 @@ impl<G: MapGpu> DeviceApp<G> {
         }
     }
 
-    /// One of two fingers lifted, the other still down at (`x`, `y`): the gesture ends as `two_end` ends it, and the map keeps what it had over that finger's own motion, halved away (coast.rs `Slip`; the deck's rule, owner 2026-12-22: "Second finger coast is done. That should apply to the map too").
-    /// What it had: the travel of the point between the fingers less the staying finger's own, and the pinch's zoom and turn, which go on about that finger.
+    /// One of two fingers lifted, the other still down at (`x`, `y`): the gesture ends as `two_end` ends it, and the lifted finger goes on from where it left at the speed it had (coast.rs `Ghost`; the deck's rule, owner 2026-12-22: "Second finger coast is done. That should apply to the map too"), the map following it and the finger down together until it goes as that finger does.
     pub fn two_lift(&mut self, x: f64, y: f64) {
         let Some(t) = &self.two else { return };
         let now = self.touch_time();
         let ((ax, ay), (bx, by), was) = t.last;
-        // The staying finger: the nearer of the two to where it is said to be.
-        let own = if (x - ax).hypot(y - ay) <= (x - bx).hypot(y - by) { t.fa.get() } else { t.fb.get() };
-        // Fingers that had stopped before the lift leave nothing.
-        let slip = (now - was <= coast::STILL).then(|| {
-            let (v, (zoom, turn)) = (self.speed.get(), self.twist.get());
-            coast::Slip { u: (v.0 - own.0, v.1 - own.1), zoom, turn }
+        // The staying finger: the nearer of the two to where it is said to be. The other goes on.
+        let a_stays = (x - ax).hypot(y - ay) <= (x - bx).hypot(y - by);
+        let (stays, gone, at) = if a_stays { (t.fa, t.fb, (bx, by)) } else { (t.fb, t.fa, (ax, ay)) };
+        // Fingers that had stopped before the lift go nowhere.
+        let ghost = (now - was <= coast::STILL).then(|| {
+            let (vx, vy) = gone.get();
+            coast::Ghost { x: at.0, y: at.1, vx, vy }
         });
         self.two_end();
-        // The finger's place is known here, so its next move is its own travel whole: nothing to re-anchor.
+        // The finger's place is known here, so its next move is its own travel whole: nothing to re-anchor. Its speed goes on from what it had beside the other.
         self.suppress_move = false;
         self.last_cursor = (x, y);
         self.cursor_at = now;
-        self.speed = coast::Speed::new();
-        let reach = (self.w * self.h) as f64 / (self.w + self.h) as f64;
-        self.slip = slip.filter(|s| !s.spent(reach));
+        self.speed = stays;
+        self.ghost_ref = (x, y);
+        self.ghosts.extend(ghost);
         self.coast_at = (self.clock)();
     }
 
-    /// The map's own motion after fingers lifted, to now: the fling under its friction, the slip halving, about the finger still down. True while either goes on.
+    /// The map moved as the points on it moved (`before` to `after`, the same point at the same place in both; the finger down and the ones going on alike): one point, the map follows it; more, their best-fit move, zoom and turn about their centroid (coast.rs `fit`), so what is under the fingers stays under them. Points with no spread move nothing, as on the deck.
+    fn follow(&mut self, before: &[(f64, f64)], after: &[(f64, f64)]) {
+        if before.len() == 1 {
+            self.map.pan(after[0].0 - before[0].0, after[0].1 - before[0].1, self.w, self.h);
+            return;
+        }
+        let Some((c0, c1, ratio, turn)) = coast::fit(before, after) else { return };
+        let ground = self.map.cam.screen_to_geo(c0.0, c0.1, self.w, self.h);
+        self.map.set_ppd(self.map.cam.ppd * ratio);
+        self.map.rotate_view(-turn);
+        self.map.place_anchor(ground.0, ground.1, c1.0, c1.1, self.w, self.h);
+    }
+
+    /// The fingers that lifted, to now (coast.rs `Ghost`): each toward the speed of the finger still down (its travel since the last step over the time) by the friction, toward rest with none down, and the map following them and the finger together. One that goes as the finger does is dropped; with none down they stay, a stopped one the others' still point, until all have stopped. True while any goes on.
     fn coast(&mut self) -> bool {
+        if self.ghosts.is_empty() {
+            return false;
+        }
         let now = (self.clock)();
         let dt = now - self.coast_at;
-        self.coast_at = now;
-        // WHY: a clock that has not moved since the last step (two ticks in one count) moves nothing, and a step of no time would divide nothing but is no motion either.
+        // WHY: a clock that has not moved since the last step (two ticks in one count) gives no time to move in, and the finger's speed below would be its travel over 0.
         if dt <= 0. {
-            return self.fling.is_some() || self.slip.is_some();
+            return true;
         }
-        if let Some(mut f) = self.fling.take() {
-            let (dx, dy, over) = f.step(dt);
-            self.map.pan(dx, dy, self.w, self.h);
-            self.fling = (!over).then_some(f);
+        self.coast_at = now;
+        // A finger is down on the map while a drag is on (the one left of a pinch); a second landing has dropped every ghost already.
+        let down = self.dragging && self.two.is_none();
+        let (mut before, mut after) = (Vec::with_capacity(3), Vec::with_capacity(3));
+        let mut toward = (0., 0.);
+        if down {
+            let (was, is) = (self.ghost_ref, self.last_cursor);
+            toward = ((is.0 - was.0) / dt, (is.1 - was.1) / dt);
+            before.push(was);
+            after.push(is);
+            self.ghost_ref = is;
         }
-        if let Some(mut s) = self.slip.take() {
-            let (dx, dy, zoom, turn) = s.step(dt);
-            // The zoom and the turn about the finger: its ground put back under it, then the travel.
-            let (px, py) = self.last_cursor;
-            let ground = self.map.cam.screen_to_geo(px, py, self.w, self.h);
-            self.map.set_ppd(self.map.cam.ppd * zoom.exp());
-            self.map.rotate_view(-turn);
-            self.map.place_anchor(ground.0, ground.1, px, py, self.w, self.h);
-            self.map.pan(dx, dy, self.w, self.h);
-            let reach = (self.w * self.h) as f64 / (self.w + self.h) as f64;
-            self.slip = (!s.spent(reach)).then_some(s);
+        let mut going = false;
+        let mut kept = Vec::with_capacity(self.ghosts.len());
+        for mut g in std::mem::take(&mut self.ghosts) {
+            before.push((g.x, g.y));
+            let own = g.step(toward.0, toward.1, dt);
+            after.push((g.x, g.y));
+            going |= own;
+            // With a finger down, one that goes as it does is one finger with it: dropped after this step's move.
+            if own || !down {
+                kept.push(g);
+            }
         }
-        self.fling.is_some() || self.slip.is_some()
+        self.follow(&before, &after);
+        // None down: all stay until the last has stopped.
+        self.ghosts = if down || going { kept } else { Vec::new() };
+        !self.ghosts.is_empty()
     }
 
     pub fn on_gps(&mut self, fix: GpsFix) {
@@ -918,9 +935,8 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
     fn on_event(&mut self, event: &FEvent, ctx: &mut Context) -> EventResponse {
         match event {
             FEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left } => {
-                // A finger down stops the map where it is: nothing coasts under a finger, and its speed is taken from here.
-                self.fling = None;
-                self.slip = None;
+                // A finger down stops the map where it is: it takes the map back from any that go on, and its speed is taken from here.
+                self.ghosts.clear();
                 self.speed = coast::Speed::new();
                 self.cursor_at = self.touch_time();
                 // The panel first: the gear and its rows take the tap; the map gets the rest.
@@ -1031,18 +1047,16 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
                     let label = labeller.hit(&self.map.cam, self.w, self.h, ctx.cursor_x as f32, ctx.cursor_y as f32).cloned();
                     self.map.tap_label(ctx.cursor_x as f64, ctx.cursor_y as f64, self.w, self.h, label.as_ref());
                 } else if self.dragging && self.two.is_none() {
-                    // The map moved by the finger and let go: it goes on at the speed it had under it (coast.rs; the deck's rule), with what a slip still had; a finger that had stopped leaves only that.
+                    // The map moved by the finger and let go: the finger goes on from here at the speed it had (coast.rs `Ghost`), the map following it; one that had stopped is a still point for any other going on.
                     let now = self.touch_time();
-                    let own = if now - self.moved_at <= coast::STILL { self.speed.get() } else { (0., 0.) };
-                    let over = self.slip.map_or((0., 0.), |s| s.u);
-                    self.fling = coast::Fling::new(own.0 + over.0, own.1 + over.1);
+                    let (vx, vy) = if now - self.moved_at <= coast::STILL { self.speed.get() } else { (0., 0.) };
+                    eprintln!("lift: the finger goes on from {:.0} {:.0} at {:.0} {:.0} px a second, {} going on before it; {:.0} ms since it last moved", self.last_cursor.0, self.last_cursor.1, vx, vy, self.ghosts.len(), (now - self.moved_at) * 1000.);
+                    // The map as the finger left it first: its travel since the last step is the finger's still.
+                    self.coast();
+                    self.ghosts.push(coast::Ghost { x: self.last_cursor.0, y: self.last_cursor.1, vx, vy });
                     self.coast_at = (self.clock)();
-                    eprintln!("lift: the map goes on at {:.0} {:.0} px a second ({:.0} {:.0} of it a slip's; {:.0} ms since the finger last moved)", own.0 + over.0, own.1 + over.1, over.0, over.1, (now - self.moved_at) * 1000.);
-                    if self.fling.is_some() {
-                        ctx.window.request_redraw();
-                    }
+                    ctx.window.request_redraw();
                 }
-                self.slip = None;
                 self.dragging = false;
                 EventResponse::Handled
             }
@@ -1080,7 +1094,10 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
                     let slop = self.tap_slop();
                     if self.travel >= slop {
                         let from = if was < slop { self.press_at } else { self.last_cursor };
-                        self.map.pan(x - from.0, y - from.1, self.w, self.h);
+                        // With a lifted finger going on, the map follows both at each tick (`coast`), this finger's travel in it; alone, the map follows it here.
+                        if self.ghosts.is_empty() {
+                            self.map.pan(x - from.0, y - from.1, self.w, self.h);
+                        }
                         // The finger's own travel since its last report and the time between them, for the speed at its lift.
                         let now = self.touch_time();
                         self.speed.push(x - self.last_cursor.0, y - self.last_cursor.1, now - self.cursor_at);
@@ -1140,7 +1157,7 @@ impl<G: MapGpu> FluorApp for DeviceApp<G> {
     /// A GPU host draws while unsettled as before: its frame is cheap.
     fn wake_at(&self) -> Option<Instant> {
         // A page of the circle turning or settling wants every frame, as the map does while it is unsettled on a GPU host.
-        if self.panel.animating() || self.fling.is_some() || self.slip.is_some() || (self.gpu.is_some() && !self.map.converged()) { Some(Instant::now()) } else { None }
+        if self.panel.animating() || !self.ghosts.is_empty() || (self.gpu.is_some() && !self.map.converged()) { Some(Instant::now()) } else { None }
     }
 
     fn tick(&mut self, ctx: &mut Context) -> bool {
@@ -1376,12 +1393,11 @@ impl<G: MapGpu> DeviceApp<G> {
             last_cursor: (0., 0.),
             two: None,
             speed: coast::Speed::new(),
-            twist: coast::Speed::new(),
             moved_at: 0.,
             cursor_at: 0.,
-            fling: None,
-            slip: None,
+            ghosts: Vec::new(),
             coast_at: 0.,
+            ghost_ref: (0., 0.),
             touch_at: None,
             clock: since_start,
             suppress_move: false,
