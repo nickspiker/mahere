@@ -442,6 +442,9 @@ pub struct MapCore {
     route: Option<Arc<route::Route>>,
     pub route_version: u64,
     route_rx: Option<std::sync::mpsc::Receiver<Result<route::Route, String>>>,
+    /// A tap's cells being read from the device on a thread of their own (`read_tap`), and the label the tap landed on, said first when they come.
+    tap_rx: Option<std::sync::mpsc::Receiver<TapRead>>,
+    tap_first: Option<(String, String)>,
     /// The running route search's stop: set when another is asked for or the route is cleared, so the old one ends instead of computing beside the new.
     route_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The found route again with the ground along it, when it comes ([`route::with_terrain`]).
@@ -571,6 +574,8 @@ impl MapCore {
             route: None,
             route_version: 0,
             route_rx: None,
+            tap_rx: None,
+            tap_first: None,
             route_stop: None,
             terrain_rx: None,
             refine_rx: None,
@@ -1373,7 +1378,7 @@ impl MapCore {
 
     /// Integrate async-loaded cells. True if a redraw is due: cells arrived or the camera/sun/GPS changed since the last render.
     pub fn tick(&mut self, w: usize, h: usize) -> bool {
-        let routed = self.poll_route() | self.poll_refine() | self.poll_terrain();
+        let routed = self.poll_route() | self.poll_refine() | self.poll_terrain() | self.poll_tap();
         // A route a person asked for, framed as it comes in: the line and its pins (Nick 2026-12-08: "zoom to fit when we get a route solution"). Here, before a host keys its frame on the camera.
         if std::mem::take(&mut self.fit_due) && w > 0 && h > 0 {
             let pins = match self.route_mode {
@@ -3090,6 +3095,19 @@ pub struct Measure {
     pub from_fix: bool,
 }
 
+/// A cell a tap reads, as the reading holds it: None where the device has none.
+type TapCell = (mahere_tiles::CellKey, Option<std::rc::Rc<mahere_tiles::CellPlanes>>);
+
+/// A tap's cells as read from the device, with the tap they are for: where it was on the screen and the view it was made in.
+struct TapRead {
+    x: f64,
+    y: f64,
+    w: usize,
+    h: usize,
+    cam: Camera,
+    cells: Vec<(mahere_tiles::CellKey, Option<mahere_tiles::CellPlanes>)>,
+}
+
 /// A measurement as seen this frame: screen points, distance and bearing from origin to target, elevation at both ends, and the profile along the way.
 #[derive(Clone, Debug)]
 pub struct MeasureView {
@@ -3209,8 +3227,56 @@ impl MapCore {
             RouteMode::Off => {}
         }
         self.measure = Some(Measure { target, from_fix: self.lock_to_fix && self.gps.is_some() });
-        self.tap_info = self.point_info(x, y, w, h);
+        self.read_tap(x, y, w, h);
         self.dirty = true;
+    }
+
+    /// What a tap says, in two steps: at once what is in memory (the elevation and slope), and the rest (the road, the land, the names) when its cells have been read from the device on a thread of their own (`poll_tap`).
+    /// The thread that draws reads no cell: a read waits behind every cell the loaders have asked for, many seconds after a long fling (2026-12-23, komodo: the map answered nothing for 27 seconds after a touch on ground a fling had just reached).
+    fn read_tap(&mut self, x: f64, y: f64, w: usize, h: usize) {
+        let asked = std::cell::RefCell::new(Vec::new());
+        self.tap_info = self.point_info(x, y, w, h, &[], &asked);
+        self.tap_first = None;
+        self.tap_rx = None;
+        let keys = asked.into_inner();
+        if keys.is_empty() {
+            return;
+        }
+        let read = self.res.read_planes_later(&keys);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cam = self.cam;
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let cells = read();
+            eprintln!("tap: {} cells read in {} ms", cells.len(), t.elapsed().as_millis());
+            let _ = tx.send(TapRead { x, y, w, h, cam, cells });
+        });
+        self.tap_rx = Some(rx);
+    }
+
+    /// A tap's cells read: what it says told whole, from the view the tap was made in. True when it came.
+    fn poll_tap(&mut self) -> bool {
+        let Some(rx) = &self.tap_rx else { return false };
+        let t = match rx.try_recv() {
+            Ok(t) => t,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.tap_rx = None;
+                return false;
+            }
+        };
+        self.tap_rx = None;
+        let cells: Vec<TapCell> = t.cells.into_iter().map(|(k, c)| (k, c.map(std::rc::Rc::new))).collect();
+        let now = std::mem::replace(&mut self.cam, t.cam);
+        let mut info = self.point_info(t.x, t.y, t.w, t.h, &cells, &std::cell::RefCell::new(Vec::new()));
+        self.cam = now;
+        if let Some((label, first)) = self.tap_first.clone() {
+            info.retain(|l| !l.starts_with(&format!("{label} \u{b7}")) && *l != label);
+            info.insert(0, first);
+        }
+        self.tap_info = info;
+        self.dirty = true;
+        true
     }
 
     /// A tap that landed on a label: the label's feature first in what the tap says, then the rest as a tap says it.
@@ -3219,12 +3285,16 @@ impl MapCore {
         if let Some(n) = label {
             let first = format!("{} \u{b7} {}", n.label(), named_kind(n));
             self.tap_info.retain(|l| !l.starts_with(&format!("{} \u{b7}", n.label())) && *l != n.label());
-            self.tap_info.insert(0, first);
+            self.tap_info.insert(0, first.clone());
+            // And first again when the rest of the reading comes.
+            self.tap_first = Some((n.label().to_string(), first));
         }
     }
 
     pub fn clear_measure(&mut self) {
         self.measure = None;
+        self.tap_rx = None;
+        self.tap_first = None;
         self.tap_info.clear();
         self.pin_a = None;
         self.pin_b = None;
@@ -3235,12 +3305,24 @@ impl MapCore {
     }
 
     /// What is at a point on the screen (Nick 2026-10-11: the road, the national park, the elevation): from the finest resident cell there that carries vector planes, the lines searched within a finger's width, the areas read at the point itself.
-    pub fn point_info(&self, x: f64, y: f64, w: usize, h: usize) -> Vec<String> {
+    /// The cells are the ones in `read`, read from the device beforehand; one not among them reads as absent and is named in `asked`, so a first pass with none read says which to read (`read_tap`).
+    fn point_info(&self, x: f64, y: f64, w: usize, h: usize, read: &[TapCell], asked: &std::cell::RefCell<Vec<mahere_tiles::CellKey>>) -> Vec<String> {
         use mahere_tiles::CellKey;
         use mahere_tiles::landuse::{mvum, own};
         // Each cell read once and shared: the ring search below looks up hundreds of points, and a whole cell (terrain, imagery, lines, names) copied for each froze the phone's input for five seconds (2026-10-19, Android's "not responding").
-        let mut cells: rustc_hash::FxHashMap<CellKey, Option<std::rc::Rc<mahere_tiles::CellPlanes>>> = Default::default();
-        let mut planes_of = |key: CellKey| -> Option<std::rc::Rc<mahere_tiles::CellPlanes>> { cells.entry(key).or_insert_with(|| self.res.read_planes(key).map(std::rc::Rc::new)).clone() };
+        // A handful of cells at most (the finger's reach crosses a corner of four, the points' reach nine): found by looking along the list.
+        let planes_of = |key: CellKey| -> Option<std::rc::Rc<mahere_tiles::CellPlanes>> {
+            match read.iter().find(|c| c.0 == key) {
+                Some(c) => c.1.clone(),
+                None => {
+                    let mut a = asked.borrow_mut();
+                    if !a.contains(&key) {
+                        a.push(key);
+                    }
+                    None
+                }
+            }
+        };
         let at = |px: f64, py: f64| -> Option<(u64, i64, i64)> {
             if !self.cam.on_globe(px, py, w, h) {
                 return None;

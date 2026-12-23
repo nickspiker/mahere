@@ -745,20 +745,34 @@ impl Residency {
 
     /// A resident cell's planes, decoded again from its store (the vault on a phone, so no network): for reading what a GPU host no longer keeps on the CPU.
     pub fn read_planes(&self, key: CellKey) -> Option<mahere_tiles::CellPlanes> {
+        self.read_planes_later(&[key])().pop().and_then(|c| c.1)
+    }
+
+    /// The same reading of several cells, put off: which of them are resident is settled here, and the reading from the device and the decoding are the returned call's, for a thread of its own.
+    /// A read from the device waits its turn behind every cell the loaders have asked for (on ferros the vault answers one call at a time), which after a long fling was many seconds; the thread that draws never makes it (2026-12-23, komodo: a tap left the map answering nothing for 27 seconds).
+    pub fn read_planes_later(&self, keys: &[CellKey]) -> impl FnOnce() -> Vec<(CellKey, Option<mahere_tiles::CellPlanes>)> + Send + 'static {
         // Resident with something in it (not a cell known to be absent), and read from the device only.
-        if self.pool.map.get(&key).is_none_or(|e| e.present == 0) {
-            return None;
+        let keys: Vec<(CellKey, bool)> = keys.iter().map(|&k| (k, self.pool.map.get(&k).is_some_and(|e| e.present != 0))).collect();
+        let (store, dem) = (self.store.clone(), self.layers.as_ref().map(|l| l.dem.clone()));
+        move || {
+            keys.into_iter()
+                .map(|(key, resident)| {
+                    if !resident {
+                        return (key, None);
+                    }
+                    let base = match store.get_local(key) {
+                        Fetch::Bytes(b) => b,
+                        _ => Vec::new(),
+                    };
+                    // The terrain from its own layer when cells come in layers, so a tap's elevation and slope are there.
+                    let dem = match dem.as_ref().map(|d| d.get_local(key)) {
+                        Some(Fetch::Bytes(b)) => b,
+                        _ => Vec::new(),
+                    };
+                    (key, mahere_tiles::publish::decode_layers(non_empty(&base), non_empty(&dem), None, None).ok())
+                })
+                .collect()
         }
-        let base = match self.store.get_local(key) {
-            Fetch::Bytes(b) => b,
-            _ => Vec::new(),
-        };
-        // The terrain from its own layer when cells come in layers, so a tap's elevation and slope are there.
-        let dem = match self.layers.as_ref().map(|l| l.dem.get_local(key)) {
-            Some(Fetch::Bytes(b)) => b,
-            _ => Vec::new(),
-        };
-        mahere_tiles::publish::decode_layers(non_empty(&base), non_empty(&dem), None, None).ok()
     }
 
     /// The store cells come from, for work that reads cells the view has not asked for (a route search).
