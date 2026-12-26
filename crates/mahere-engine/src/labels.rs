@@ -44,6 +44,8 @@ pub struct NameJob {
     pub h: usize,
     pub depth: u8,
     resident: rustc_hash::FxHashSet<CellKey>,
+    /// The resident cells' names as the loader decoded them with each cell (`Residency::names`): gathered from first, so the layout reads nothing from the device for a cell that came through the loader.
+    names: NamesCache,
     store: Arc<dyn crate::residency::CellStore>,
     pub reloaded: Vec<CellKey>,
 }
@@ -135,8 +137,12 @@ pub fn trim_cache(cache: &mut NamesCache, budget: usize, lat: f64, lon: f64) {
 impl MapCore {
     /// The inputs of a label layout for the view, for another thread to gather from.
     pub fn name_job(&mut self, w: usize, h: usize) -> NameJob {
-        let resident = self.res.pool.map.iter().filter(|(_, e)| e.present != 0).map(|(k, _)| *k).collect();
-        NameJob { cam: self.cam, w, h, depth: self.vec_depth, resident, store: self.res.store(), reloaded: std::mem::take(&mut self.names_reloaded) }
+        let resident: rustc_hash::FxHashSet<CellKey> = self.res.pool.map.iter().filter(|(_, e)| e.present != 0).map(|(k, _)| *k).collect();
+        // Names are kept for cells in the pool alone: a cell gone from it lets its names go here (2026-10-23: every cell a session passed through kept its names, and a Pixel 3a was killed for memory).
+        let pool = &self.res.pool.map;
+        self.res.names.retain(|k, _| pool.contains_key(k));
+        let names = self.res.names.clone();
+        NameJob { cam: self.cam, w, h, depth: self.vec_depth, resident, names, store: self.res.store(), reloaded: std::mem::take(&mut self.names_reloaded) }
     }
 
     /// Every named texel in view, gathered here and now (a host that letters on its drawing thread, or a check).
@@ -153,6 +159,10 @@ impl MapCore {
 fn cell_names(job: &NameJob, cache: &mut NamesCache, key: CellKey) -> Option<Arc<CellNames>> {
     if !job.resident.contains(&key) {
         return None;
+    }
+    // The loader's own decoding of the cell, when it came through the loader: no read.
+    if let Some(n) = job.names.get(&key) {
+        return n.clone();
     }
     if let Some(n) = cache.get(&key) {
         return n.clone();

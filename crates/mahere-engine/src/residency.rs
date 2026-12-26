@@ -244,6 +244,8 @@ pub struct Loaded {
     pub merge: bool,
     /// `None` = the fetch failed; the cell is not resident and will be asked for again after a short backoff.
     pub entry: Option<Entry>,
+    /// The cell's names as its base holds them, decoded by the loader: `Some(None)` a base with none, `None` no base decoded (a failure, an absent or empty cell, layers alone).
+    pub names: Option<Option<Arc<crate::labels::CellNames>>>,
 }
 
 struct WantList {
@@ -329,6 +331,8 @@ pub struct Residency {
     store: Arc<dyn CellStore>,
     /// The other layers' stores, when cells come published in layers.
     layers: Option<LayerStores>,
+    /// The names of the cells in the pool, as the loader decoded them from each base: what the lettering gathers from, with no read of its own.
+    pub names: crate::labels::NamesCache,
     /// The layers the view wants beside each base ([`WANT_DEM`], [`WANT_IMG`], [`WANT_NIR`]).
     want_layers: u8,
     /// Cells in view, there, still without a layer the view wants, at the last want: the view is not settled while any are (a host that stops drawing once settled would never ask for them).
@@ -387,6 +391,7 @@ impl Residency {
         Residency {
             store: read_store,
             layers,
+            names: Default::default(),
             want_layers: WANT_DEM,
             fill_left: 0,
             pack_cpu,
@@ -440,6 +445,7 @@ impl Residency {
         let mut n = 0;
         for k in self.store.take_changed() {
             self.reloaded.push(k);
+            self.names.remove(&k);
             if self.pool.map.remove(&k).is_some() {
                 self.pool_version += 1;
                 n += 1;
@@ -488,6 +494,9 @@ impl Residency {
                 // A base arriving after the same cell with its layers (an older request overtaken) leaves the fuller copy on show.
                 Some(e) if self.pool.map.get(&l.key).is_some_and(|old| old.layers & !e.layers != 0 && e.layers & !old.layers == 0) => {}
                 Some(e) => {
+                    if let Some(names) = l.names {
+                        self.names.insert(l.key, names);
+                    }
                     self.pool.map.insert(l.key, e);
                     self.pool_version += 1;
                     n += 1;
@@ -993,12 +1002,12 @@ fn load_cell(store: &dyn CellStore, layers: Option<&LayerStores>, want: u8, key:
             if crate::trace() {
                 eprintln!("cell {} d{}: not in the store, absent", key.name(), key.depth);
             }
-            return Loaded { key, merge: false, entry: Some(Entry::default()) };
+            return Loaded { key, merge: false, entry: Some(Entry::default()), names: None };
         }
         Fetch::Failed(e) => {
             eprintln!("cell {} fetch failed: {e}", key.name());
             note_failure(&e);
-            return Loaded { key, merge: false, entry: None };
+            return Loaded { key, merge: false, entry: None, names: None };
         }
     };
     // Layers asked for after their base (the bucket's order: every base, then the layers) are decoded alone and merged into the resident cell: its base was decoded once already (2026-10-22: a relaunch on a Pixel 3a decoded every base twice, ten seconds before the screen filled).
@@ -1055,15 +1064,15 @@ fn load_cell(store: &dyn CellStore, layers: Option<&LayerStores>, want: u8, key:
                 }
             }
         } else if want & WANT_DEM != 0 {
-            let Some(b) = get(&*l.dem, Layer::Dem) else { return Loaded { key, merge: false, entry: None } };
+            let Some(b) = get(&*l.dem, Layer::Dem) else { return Loaded { key, merge: false, entry: None, names: None } };
             dem_bytes = b;
         }
         if merge && want & WANT_IMG != 0 {
-            let Some(b) = get(&*l.img, Layer::Img) else { return Loaded { key, merge: false, entry: None } };
+            let Some(b) = get(&*l.img, Layer::Img) else { return Loaded { key, merge: false, entry: None, names: None } };
             img_bytes.0 = b;
         }
         if merge && want & WANT_NIR != 0 {
-            let Some(b) = get(&*l.nir, Layer::Nir) else { return Loaded { key, merge: false, entry: None } };
+            let Some(b) = get(&*l.nir, Layer::Nir) else { return Loaded { key, merge: false, entry: None, names: None } };
             img_bytes.1 = b;
         }
     }
@@ -1072,17 +1081,20 @@ fn load_cell(store: &dyn CellStore, layers: Option<&LayerStores>, want: u8, key:
         if crate::trace() {
             eprintln!("cell {} d{}: 0 bytes in the store, an empty cell", key.name(), key.depth);
         }
-        return Loaded { key, merge, entry: Some(Entry { layers: layers_loaded, exists: true, ..Entry::default() }) };
+        return Loaded { key, merge, entry: Some(Entry { layers: layers_loaded, exists: true, ..Entry::default() }), names: None };
     }
     // Fetched: the decode waits its turn (the fetches above did not).
     let _turn = DecodeTurn::take();
-    // The names and the routing graph are not kept here (the lettering, the search and the router read them from the device themselves): not decoded either.
+    // The routing graph is not kept here (the router reads it from the device itself): not decoded.
+    // The names are decoded here, from the base already in hand, and go to the lettering with the cell (`Residency::names`).
+    // The lettering read each cell's base from the device again for them, and on ferros that read waits behind every cell the loaders have asked for: names came many seconds after their cells (2026-12-26, komodo: one layout's gathering took 23 s of a 24 s layout).
+    let names = if merge { None } else { Some(crate::labels::decode_names(&bytes).map(Arc::new)) };
     let planes = match mahere_tiles::publish::decode_layers_with(if merge { None } else { non_empty(&bytes) }, non_empty(&dem_bytes), non_empty(&img_bytes.0), non_empty(&img_bytes.1), &|s| s != "name" && s != "route") {
         Ok(p) => p,
         Err(e) => {
             // A corrupt object: treat as a failure so it's retried (the vault may have a bad copy) rather than remembered as absent.
             eprintln!("cell {} decode failed ({} bytes): {e}", key.name(), bytes.len());
-            return Loaded { key, merge: false, entry: None };
+            return Loaded { key, merge: false, entry: None, names: None };
         }
     };
     let (elev_lo, elev_hi) = planes.dem.as_ref().map_or((mahere_tiles::ELEV_NODATA, 0), |d| {
@@ -1118,7 +1130,7 @@ fn load_cell(store: &dyn CellStore, layers: Option<&LayerStores>, want: u8, key:
     if let Some(im) = &mut img {
         im.retone(mahere_tiles::tone::IMG_TAG);
     }
-    Loaded { key, merge, entry: Some(Entry { present, line_mag_max, elev_lo, elev_hi, dem, dem_q, line: planes.line, land: planes.land, water: planes.water, img, own: planes.own, mvum: planes.mvum, layers: layers_loaded, exists: true, geoid: if key.depth == 0 { planes.geoid } else { None }, elev: None }) }
+    Loaded { key, merge, entry: Some(Entry { present, line_mag_max, elev_lo, elev_hi, dem, dem_q, line: planes.line, land: planes.land, water: planes.water, img, own: planes.own, mvum: planes.mvum, layers: layers_loaded, exists: true, geoid: if key.depth == 0 { planes.geoid } else { None }, elev: None }), names }
 }
 
 // ==================== TIERED STORE: VAULT CACHE OVER THE BUCKET ====================
@@ -1713,11 +1725,13 @@ mod tests {
             let alone = load_cell(bases.as_ref(), Some(&layers), 0, key, false, WANT_DEM);
             let e = alone.entry.expect("the base");
             assert!(!alone.merge, "a base is the cell, not a merge");
+            assert!(alone.names.is_some(), "a base decoded says its names, or that it has none: the lettering reads nothing for them");
             assert_eq!(e.layers & WANT_DEM != 0, named_fetches == 0, "the kept layer comes with its base exactly when it is the one named");
             assert_eq!(edge.named.load(Ordering::SeqCst), 0, "a base alone never fetches a layer");
             for _ in 0..2 {
                 let l = load_cell(bases.as_ref(), Some(&layers), WANT_DEM, key, false, 0);
                 assert!(l.merge, "a layer asked for after its base merges into the cell");
+                assert!(l.names.is_none(), "layers alone say nothing of the names: the cell keeps the ones its base gave");
                 assert!(l.entry.is_some_and(|e| e.layers == WANT_DEM && e.line.is_none()), "the layer alone, the base not decoded again");
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
