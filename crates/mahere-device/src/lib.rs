@@ -62,10 +62,8 @@ pub struct DeviceApp<G: MapGpu = NoGpu> {
     pub map: MapCore,
     /// Why `tick` asked for a frame beyond the map's own (`MapCore::tick_why`), counted: a search landed, the panel dirty, the lettering landed.
     pub tick_why: [u64; 3],
-    /// The loading ring's bookkeeping: when the view began waiting for cells, the count in and when it last grew, and when the last wait ended.
-    load_began: Option<Instant>,
+    /// The loading ring's bookkeeping: the count in and when it last grew.
     load_got: (u32, Instant),
-    load_ended: Option<Instant>,
     /// The panel asked to be painted again since a host that paints it itself last looked (`tick` takes its dirty flag): a GPU host's overlay repaints it on this as well as on its own key (ferros, 2026-11-12: a font pack arriving marked the panel dirty every tick until a paint loaded it, the GPU host never painted it for that, and the still map drew at the panel's rate).
     pub panel_changed: bool,
     /// The last [`DeviceApp::paint_panel`]'s µs in the panel's own paint, of all it took (the readouts and the measure first).
@@ -1457,9 +1455,7 @@ impl<G: MapGpu> DeviceApp<G> {
             share_file: None,
             areas_shown: Instant::now(),
             tick_why: [0; 3],
-            load_began: None,
             load_got: (0, Instant::now()),
-            load_ended: None,
             panel_changed: false,
             panel_paint_us: 0,
             panel_gen: 0,
@@ -1528,8 +1524,6 @@ impl<G: MapGpu> DeviceApp<G> {
         let step = (1 << 6) as f32;
         let fraction = (l.fraction() * step).floor() / step;
         let state = if l.pending + l.failing > 0 {
-            self.load_ended = None;
-            self.load_began.get_or_insert(now);
             if now - self.load_got.1 >= Duration::from_secs(5) {
                 let why = match mahere_engine::residency::last_failure().filter(|_| l.failing > 0) {
                     Some(e) => format!("Network stalled: {}", e.chars().take(48).collect::<String>()),
@@ -1540,11 +1534,8 @@ impl<G: MapGpu> DeviceApp<G> {
                 Some(mahere_panel::LoadState::Loading(fraction))
             }
         } else {
-            if self.load_began.take().is_some() {
-                self.load_ended = Some(now);
-            }
-            let fresh = self.load_ended.is_some_and(|t| now - t < Duration::from_secs(3));
-            (fresh && l.empty > 0).then_some(mahere_panel::LoadState::NoFiner)
+            // All in: no ring. Whether the view is past the finest map is the panel's other word (`set_past_data`), the only one for it.
+            None
         };
         self.panel.set_loading(state);
         self.panel.set_past_data(self.map.past_data());

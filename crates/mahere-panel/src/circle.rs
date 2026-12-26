@@ -1459,8 +1459,6 @@ pub enum LoadState {
     Loading(f32),
     /// Nothing has come for a while: the share in, and why (the last fetch's failure, or that the network is slow to answer).
     Stalled(f32, String),
-    /// Everything there is has come, and some of the view has nothing finer.
-    NoFiner,
 }
 
 /// The loading ring's amber, when the cells have stopped coming.
@@ -1488,7 +1486,7 @@ impl Panel {
         }
     }
 
-    /// The loading ring (owner 2026-11-27: "no animations and do a black/white stroke around the mahere orb. Black when not loaded, then filling with white like a clock around the disk ... change the colour depending on network conditions"): a stroke round the orb's edge, black, filled with white clockwise from the top by the share of the view's cells in, gone when they all are (the orb alone says the view is in); amber filling and the reason under the beads when they have stopped coming, "No finer map here" there for a moment after a wait where the view has nothing finer, and "Overzoom" in blue while the screen's centre is past the finest map. Drawn as the state is, nothing easing.
+    /// The loading ring (owner 2026-11-27: "no animations and do a black/white stroke around the mahere orb. Black when not loaded, then filling with white like a clock around the disk ... change the colour depending on network conditions"): a stroke round the orb's edge, black, filled with white clockwise from the top by the share of the view's cells in, gone when they all are (the orb alone says the view is in); amber filling and the reason under the beads when they have stopped coming for a moment after a wait where the view has nothing finer, and "Overzoom" in blue while the screen's centre is past the finest map. Drawn as the state is, nothing easing.
     pub(super) fn paint_loading(&mut self, canvas: &mut Canvas) {
         if self.host_orb.is_some() {
             return;
@@ -1499,19 +1497,18 @@ impl Panel {
         let ring = match &self.load {
             Some(LoadState::Loading(f)) => Some((*f, if self.past_data { PAST } else { WHITE })),
             Some(LoadState::Stalled(f, _)) => Some((*f, STALLED)),
-            Some(LoadState::NoFiner) | None => self.past_data.then_some((1., PAST)),
+            None => self.past_data.then_some((1., PAST)),
         };
         let words = match &self.load {
             Some(LoadState::Stalled(_, why)) => Some(why.clone()),
-            Some(LoadState::NoFiner) => Some("No finer map here".to_string()),
             // Past the finest map the blue rim says so in words, in its own blue (owner 2026-12-22: "Might put 'overzoom' in the same colour text so the user knows what it means").
+            // The one word for it (owner 2026-12-26, of "No finer map here" shown for three seconds before it: "There's overzoom and not, no?").
             _ if self.past_data => Some("Overzoom".to_string()),
             _ => None,
         };
         if let Some(s) = words {
             let colour = match self.load {
                 Some(LoadState::Stalled(..)) => STALLED,
-                Some(LoadState::NoFiner) => hue::text(),
                 _ => PAST,
             };
             let (x, y, width) = match self.safe {
