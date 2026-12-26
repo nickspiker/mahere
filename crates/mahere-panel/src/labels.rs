@@ -917,7 +917,8 @@ impl Letterer {
         }
         let route_width = (font * 0.32).max(3.0);
         let (a, b) = ([w as f64 * 0.25, h as f64 * 0.5], [w as f64 * 0.75, h as f64 * 0.5]);
-        if std::env::var_os("MAHERE_LABEL_LOG").is_some() {
+        // Said when asked for, and whenever a layout took a quarter second or more (2026-12-26, komodo: font packs that arrived in under a second were not lettered for 41 seconds, and nothing said how long the layout in flight had taken).
+        if std::env::var_os("MAHERE_LABEL_LOG").is_some() || t.elapsed().as_millis() >= 1 << 8 {
             eprintln!("labels: {} lines, {} areas, {} points gathered in {:.1} ms; {} placed, {} glyphs in the atlas, {:.1} ms in all", texels.lines.len(), texels.areas.len(), texels.points.len(), gathered.as_secs_f64() * 1e3, laid.len(), self.atlas.slots.len(), t.elapsed().as_secs_f64() * 1e3);
         }
         // Kept, to take the next copy once no layout holds it; the two latest are all a shown layout and one on its way can hold.
